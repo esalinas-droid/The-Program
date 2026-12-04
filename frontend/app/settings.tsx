@@ -18,6 +18,7 @@ import * as Sharing from 'expo-sharing';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import AskCoachButton from '../src/components/AskCoachButton';
+import { rescheduleTrainingRemindersIfActive } from '../src/utils/notifications';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -227,6 +228,29 @@ export default function SettingsScreen() {
     } catch (e) {
       console.warn('[Settings] auto warm-up pref update failed:', e);
       setAutoWarmupImported(!val);
+    }
+  };
+
+  // ── Rest-over notification sound (device-local; the Today screen reads this
+  //    exact key when it schedules the rest-complete notification). Absent = on.
+  const [restNotifSound, setRestNotifSound] = useState(true);
+  useEffect(() => {
+    (async () => {
+      try {
+        const v = await AsyncStorage.getItem('rest_notif_sound');
+        setRestNotifSound(v !== 'off');
+      } catch {}
+    })();
+  }, []);
+
+  const toggleRestNotifSound = async () => {
+    const val = !restNotifSound;
+    setRestNotifSound(val);
+    try {
+      await AsyncStorage.setItem('rest_notif_sound', val ? 'on' : 'off');
+    } catch (e) {
+      console.warn('[Settings] rest notification sound pref update failed:', e);
+      setRestNotifSound(!val);
     }
   };
 
@@ -480,10 +504,22 @@ export default function SettingsScreen() {
       const updated: any = { ...(profile as any), preferredDays: editDays };
       await saveProfile({ preferredDays: editDays } as any);
       setProfile(updated);
+      // Move any existing training reminders onto the new days. Never turns
+      // reminders on as a side effect — no-op unless they're already scheduled.
+      let remindersMoved = false;
+      try {
+        remindersMoved = await rescheduleTrainingRemindersIfActive(
+          editDays,
+          (profile as any)?.notificationHour ?? 7,
+          (profile as any)?.notificationMinute ?? 0,
+        );
+      } catch {}
       setShowDaysModal(false);
       Alert.alert(
         'Training Days Updated ✓',
-        'Your calendar now follows the new schedule. If you have training reminders on, re-save them from the Calendar screen so they move too.',
+        remindersMoved
+          ? 'Your calendar and training reminders now follow the new schedule.'
+          : 'Your calendar now follows the new schedule.',
       );
     } catch (e: any) {
       Alert.alert('Error', `Could not save training days.\n\n${e?.message || 'Please try again.'}`);
@@ -1080,6 +1116,11 @@ export default function SettingsScreen() {
             label="Weekly check-in"
             value={profile?.notifications?.weeklyCheckin ?? true}
             onToggle={() => toggleNotif('weeklyCheckin')}
+          />
+          <SimpleNotifRow
+            label="Rest timer sound"
+            value={restNotifSound}
+            onToggle={toggleRestNotifSound}
             last
           />
         </View>

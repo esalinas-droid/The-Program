@@ -11,6 +11,7 @@ import * as Notifications from 'expo-notifications';
 import { COLORS, SPACING, FONTS, RADIUS } from '../../src/constants/theme';
 import { toLocalDateString } from '../../src/utils/dateHelpers';
 import { calendarApi } from '../../src/utils/api';
+import { scheduleTrainingReminders } from '../../src/utils/notifications';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 const SESSION_COLORS: Record<string, string> = {
@@ -97,11 +98,6 @@ function friendlyDate(dateStr: string) {
 }
 
 // ── Notification helpers ─────────────────────────────────────────────────────
-const DAY_TO_JS: Record<string, number> = {
-  sunday: 0, monday: 1, tuesday: 2, wednesday: 3,
-  thursday: 4, friday: 5, saturday: 6,
-};
-
 async function requestNotifPermissions() {
   // Check existing status first — on iOS, requestPermissionsAsync only prompts ONCE
   const { status: existing } = await Notifications.getPermissionsAsync();
@@ -112,57 +108,8 @@ async function requestNotifPermissions() {
   return status === 'granted';
 }
 
-async function scheduleTrainingReminders(
-  preferredDays: string[],
-  hour: number,
-  minute: number,
-) {
-  // Cancel previous training reminders
-  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
-  for (const n of scheduled) {
-    if ((n.content.data as any)?.type === 'training_reminder') {
-      await Notifications.cancelScheduledNotificationAsync(n.identifier);
-    }
-  }
-
-  const now = new Date();
-  // Schedule for next 4 weeks (iOS limits to 64 total notifications)
-  for (let week = 0; week < 4; week++) {
-    for (const dayName of preferredDays) {
-      const jsDay = DAY_TO_JS[dayName.toLowerCase()];
-      if (jsDay === undefined) continue;
-
-      const d = new Date(now);
-      const currentDay = d.getDay();
-      let daysUntil = (jsDay - currentDay + 7) % 7;
-      if (daysUntil === 0 && (d.getHours() > hour || (d.getHours() === hour && d.getMinutes() >= minute))) {
-        daysUntil = 7;
-      }
-      d.setDate(d.getDate() + daysUntil + week * 7);
-      d.setHours(hour, minute, 0, 0);
-
-      if (d > now) {
-        try {
-          await Notifications.scheduleNotificationAsync({
-            content: {
-              title: '💪 Training Day',
-              body: `Time to train! Open your program for today's session.`,
-              sound: true,
-              data: { type: 'training_reminder', day: dayName },
-            },
-            trigger: {
-              type: Notifications.SchedulableTriggerInputTypes.DATE,
-              date: d,
-            },
-          });
-        } catch (err) {
-          console.warn(`[Reminders] Failed to schedule for ${d.toISOString()}:`, err);
-          // Don't throw — continue scheduling the rest
-        }
-      }
-    }
-  }
-}
+// scheduleTrainingReminders moved to src/utils/notifications.ts so the
+// Settings training-days editor schedules the exact same reminders.
 
 // ── Main Component ────────────────────────────────────────────────────────────
 export default function WorkoutCalendarScreen() {

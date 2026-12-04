@@ -4760,12 +4760,18 @@ export default function TodayScreen() {
           // only use it if the user already granted notifications.
           const perm = await Notifications.getPermissionsAsync();
           if (!perm.granted) return;
+          // Sound is user-controlled: Settings → Notifications → "Rest timer
+          // sound" writes this key; absent = on. (A custom beep file would
+          // need a native build — app.json sounds config — so this uses the
+          // system notification sound.)
+          let soundOn = true;
+          try { soundOn = (await AsyncStorage.getItem('rest_notif_sound')) !== 'off'; } catch {}
           const exName = timerExerciseNameRef.current;
           const id = await Notifications.scheduleNotificationAsync({
             content: {
               title: 'Rest complete',
-              body: exName ? `Back to work — next set of ${exName}.` : 'Back to work — next set.',
-              sound: true,
+              body: exName ? `Next set: ${exName}` : 'Time for your next set.',
+              sound: soundOn,
             },
             trigger: {
               type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
