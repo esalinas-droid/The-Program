@@ -2826,7 +2826,7 @@ async def parse_session_image(
 
     # ── Step 4: parse the image FIRST (the part the user actually needs) ─────
     try:
-        parse_result = await _vision_parser.parse_workout_image(image_bytes, model="claude-sonnet-4-5")
+        parse_result = await _vision_parser.parse_workout_image(image_bytes, model="claude-sonnet-5-5")
         exercises     = parse_result["exercises"]
         session_title = parse_result.get("session_title")
         session_date  = parse_result.get("session_date")
@@ -2925,7 +2925,7 @@ async def parse_session_text(
         )
 
     try:
-        parse_result = await _vision_parser.parse_workout_text(text, model="claude-sonnet-4-5")
+        parse_result = await _vision_parser.parse_workout_text(text, model="claude-sonnet-5-5")
         exercises     = parse_result["exercises"]
         session_title = parse_result.get("session_title")
         session_date  = parse_result.get("session_date")
@@ -3916,7 +3916,7 @@ async def create_session_rating(body: SessionRatingCreate, userId: str = Depends
                     "Be specific and actionable. Focus on recovery, readiness, or a performance signal. "
                     "No filler phrases. Max 60 words."
                 )
-            ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+            ).with_model("anthropic", "claude-sonnet-5-5")
             raw_insight = await insight_chat.send_message(_UM(text=ctx))
             ai_insight = raw_insight.strip()[:400]
         except Exception as e:
@@ -4823,7 +4823,7 @@ async def _update_coach_memory(user_id: str):
             api_key=os.environ.get('EMERGENT_LLM_KEY', ''),
             session_id=f"coachmem-{uuid.uuid4().hex[:8]}",
             system_message=_MEMORY_SYSTEM_MSG,
-        ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+        ).with_model("anthropic", "claude-sonnet-5-5")
         new_summary = await chat.send_message(UserMessage(
             text=f"EXISTING MEMORY:\n{existing}\n\nNEW CONVERSATION EXCERPTS:\n{excerpts}"
         ))
@@ -4916,7 +4916,7 @@ async def correct_coach_memory(body: MemoryCorrectionRequest, userId: str = Depe
             api_key=os.environ.get('EMERGENT_LLM_KEY', ''),
             session_id=f"memfix-{uuid.uuid4().hex[:8]}",
             system_message=_MEMORY_SYSTEM_MSG,
-        ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+        ).with_model("anthropic", "claude-sonnet-5-5")
         new_summary = await chat.send_message(UserMessage(text=(
             f"EXISTING MEMORY:\n{existing}\n\n"
             f"USER CORRECTION (authoritative — the athlete stated this directly; it MUST be "
@@ -5663,7 +5663,7 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
         session_id=session_id,
         system_message=system_prompt,
         initial_messages=seeded_messages,
-    ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+    ).with_model("anthropic", "claude-sonnet-5-5")
 
     # ── 9b. Build today's exercise lists for write-action resolution ──────────
     # Prescribed: from today's session in the plan (has sessionExerciseId).
@@ -7994,7 +7994,7 @@ async def get_weekly_review(userId: str = Depends(get_current_user)):
                 api_key=emergent_key,
                 session_id=str(uuid.uuid4()),
                 system_message="You are an expert strength coach writing weekly training reviews. Be specific, data-driven, and use a direct coaching voice. Return ONLY valid JSON.",
-            ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+            ).with_model("anthropic", "claude-sonnet-5-5")
 
             ai_prompt = f"""{context}
 

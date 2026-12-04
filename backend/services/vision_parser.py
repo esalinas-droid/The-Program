@@ -26,7 +26,7 @@ _TRANSCRIBE_MSG = (
 )
 
 _EMERGENT_MODEL_PROVIDER = "anthropic"
-_CLAUDE_MODEL_ID = "claude-sonnet-4-5-20250929"  # full dated ID used by existing coach code
+_CLAUDE_MODEL_ID = "claude-sonnet-5-5"  # current Sonnet; dated 4.5 snapshot was retired by Anthropic (Dec 2026 outage)
 
 
 def _get_openai() -> AsyncOpenAI:
@@ -272,7 +272,7 @@ def _normalize_image_bytes(image_bytes: bytes) -> bytes:
         return image_bytes
 
 
-async def parse_workout_image(image_bytes: bytes, model: str = "claude-sonnet-4-5") -> Dict:
+async def parse_workout_image(image_bytes: bytes, model: str = "claude-sonnet-5-5") -> Dict:
     """
     Returns a dict with {session_title, session_date, confidence, exercises}.
     Caller is responsible for credit management and refund-on-empty-result.
@@ -365,7 +365,7 @@ async def _openai_parse_text(text: str, model: str = "gpt-4o") -> Dict:
     }
 
 
-async def parse_workout_text(text: str, model: str = "claude-sonnet-4-5") -> Dict:
+async def parse_workout_text(text: str, model: str = "claude-sonnet-5-5") -> Dict:
     """
     Parse a user-pasted workout string into structured exercises.
     FREE — no credits, no image storage.
