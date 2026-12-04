@@ -1,0 +1,87 @@
+"""
+Direct Anthropic API client — the ONE place all Claude calls go through.
+
+Replaces the emergentintegrations proxy (EMERGENT_LLM_KEY) for Claude calls.
+Requires ANTHROPIC_API_KEY in the environment.
+
+To change the model everywhere (e.g. when Anthropic retires one), set the
+CLAUDE_MODEL env var or edit DEFAULT_MODEL below — nothing else to touch.
+"""
+
+import os
+from typing import Dict, List, Optional
+
+import anthropic
+
+DEFAULT_MODEL = "claude-sonnet-5-5"
+
+
+def get_model() -> str:
+    return os.environ.get("CLAUDE_MODEL", "").strip() or DEFAULT_MODEL
+
+
+_client: Optional[anthropic.AsyncAnthropic] = None
+
+
+def _get_client() -> anthropic.AsyncAnthropic:
+    global _client
+    if _client is None:
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            raise RuntimeError("ANTHROPIC_API_KEY env var not set")
+        _client = anthropic.AsyncAnthropic()
+    return _client
+
+
+FRIENDLY_LLM_ERROR = (
+    "The AI service is temporarily unavailable — please try again in a minute."
+)
+
+
+async def claude_complete(
+    system: str,
+    user_text: str = "",
+    image_base64: Optional[str] = None,
+    image_media_type: str = "image/jpeg",
+    history: Optional[List[Dict[str, str]]] = None,
+    max_tokens: int = 2000,
+) -> str:
+    """One-shot Claude completion; returns the response text.
+
+    history: optional prior turns as [{"role": "user"|"assistant", "content": str}, ...]
+    (any other role is ignored). The current user_text (plus optional image)
+    is sent as the final user turn.
+    """
+    messages: List[Dict] = []
+    for h in history or []:
+        role = (h.get("role") or "").strip()
+        content = h.get("content") or ""
+        if role in ("user", "assistant") and content:
+            messages.append({"role": role, "content": content})
+
+    if image_base64:
+        messages.append({
+            "role": "user",
+            "content": [
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": image_media_type,
+                        "data": image_base64,
+                    },
+                },
+                {"type": "text", "text": user_text},
+            ],
+        })
+    else:
+        messages.append({"role": "user", "content": user_text})
+
+    resp = await _get_client().messages.create(
+        model=get_model(),
+        max_tokens=max_tokens,
+        system=system,
+        messages=messages,
+    )
+    return "".join(
+        block.text for block in resp.content if getattr(block, "type", "") == "text"
+    )

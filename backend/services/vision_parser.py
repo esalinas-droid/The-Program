@@ -6,7 +6,7 @@ Returns a structured dict with session metadata + exercises, matching the
 schema the frontend uses for /api/log/session-bulk.
 
 Model routing:
-  "claude-*"  → emergentintegrations LlmChat (EMERGENT_LLM_KEY)
+  "claude-*"  → direct Anthropic API (ANTHROPIC_API_KEY, via services.claude_client)
   "gpt-*"     → AsyncOpenAI (OPENAI_API_KEY)
 """
 
@@ -16,7 +16,8 @@ import os
 import uuid
 from typing import Dict, Optional
 from openai import AsyncOpenAI
-from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+
+from services.claude_client import claude_complete
 
 _openai: Optional[AsyncOpenAI] = None
 
@@ -24,10 +25,6 @@ _TRANSCRIBE_MSG = (
     "Transcribe this single workout session exactly as shown. "
     "Return only the JSON object — no commentary, no markdown fences."
 )
-
-_EMERGENT_MODEL_PROVIDER = "anthropic"
-_CLAUDE_MODEL_ID = "claude-sonnet-5-5"  # current Sonnet; dated 4.5 snapshot was retired by Anthropic (Dec 2026 outage)
-
 
 def _get_openai() -> AsyncOpenAI:
     global _openai
@@ -39,11 +36,15 @@ def _get_openai() -> AsyncOpenAI:
     return _openai
 
 
-def _get_emergent_key() -> str:
-    key = os.getenv("EMERGENT_LLM_KEY", "")
-    if not key:
-        raise RuntimeError("EMERGENT_LLM_KEY env var not set")
-    return key
+def _image_media_type(image_bytes: bytes) -> str:
+    """Sniff the media type the Anthropic API requires for base64 images."""
+    if image_bytes.startswith(b"\x89PNG"):
+        return "image/png"
+    if image_bytes.startswith(b"GIF8"):
+        return "image/gif"
+    if image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
 
 
 SYSTEM_PROMPT = """You are a session-log transcriber for a fitness app's tracker mode. A user has uploaded ONE image of ONE workout session they performed (or will perform today). Your job is one-to-one transcription of exactly what is visible in that image — nothing more.
@@ -169,19 +170,14 @@ def _empty_result() -> Dict:
 
 
 async def _claude_parse(image_bytes: bytes, model: str) -> Dict:
-    """Parse via Claude through emergentintegrations (uses EMERGENT_LLM_KEY)."""
+    """Parse via the direct Anthropic API (ANTHROPIC_API_KEY)."""
     b64 = base64.b64encode(image_bytes).decode("ascii")
-    chat = LlmChat(
-        api_key=_get_emergent_key(),
-        session_id=str(uuid.uuid4()),
-        system_message=SYSTEM_PROMPT,
-    ).with_model(_EMERGENT_MODEL_PROVIDER, _CLAUDE_MODEL_ID)
-
-    response_text: str = await chat.send_message(
-        UserMessage(
-            text=_TRANSCRIBE_MSG,
-            file_contents=[ImageContent(image_base64=b64)],
-        )
+    response_text: str = await claude_complete(
+        system=SYSTEM_PROMPT,
+        user_text=_TRANSCRIBE_MSG,
+        image_base64=b64,
+        image_media_type=_image_media_type(image_bytes),
+        max_tokens=2000,
     )
 
     # Strip markdown fences if Claude wraps the JSON
@@ -314,15 +310,11 @@ _TEXT_TRANSCRIBE_MSG_PREFIX = (
 
 
 async def _claude_parse_text(text: str, model: str) -> Dict:
-    """Parse pasted workout text via Claude (emergentintegrations)."""
-    chat = LlmChat(
-        api_key=_get_emergent_key(),
-        session_id=str(uuid.uuid4()),
-        system_message=_TEXT_SYSTEM_PROMPT,
-    ).with_model(_EMERGENT_MODEL_PROVIDER, _CLAUDE_MODEL_ID)
-
-    response_text: str = await chat.send_message(
-        UserMessage(text=_TEXT_TRANSCRIBE_MSG_PREFIX + text)
+    """Parse pasted workout text via the direct Anthropic API."""
+    response_text: str = await claude_complete(
+        system=_TEXT_SYSTEM_PROMPT,
+        user_text=_TEXT_TRANSCRIBE_MSG_PREFIX + text,
+        max_tokens=2000,
     )
 
     # Strip markdown fences if Claude wraps the JSON

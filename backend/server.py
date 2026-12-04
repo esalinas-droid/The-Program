@@ -20,6 +20,7 @@ from services.training_analytics import (
 from services import image_credits as _image_credits
 from services import supabase_storage as _supabase_storage
 from services import vision_parser as _vision_parser
+from services.claude_client import claude_complete as _claude_complete, FRIENDLY_LLM_ERROR as _FRIENDLY_LLM_ERROR
 from user_collections import USER_COLLECTIONS
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, File, Query, UploadFile as FAUploadFile
 from fastapi.responses import StreamingResponse
@@ -2845,7 +2846,7 @@ async def parse_session_image(
             "credit_used": False,
             "balance_after": balance,
             "granted_this_call": granted,
-            "error": f"{type(e).__name__}: {str(e)[:300]}",
+            "error": _FRIENDLY_LLM_ERROR,
         }
 
     if not exercises:
@@ -2937,7 +2938,7 @@ async def parse_session_text(
             "session_date":  None,
             "confidence":    "low",
             "exercises":     [],
-            "error":         f"{type(e).__name__}: {str(e)[:300]}",
+            "error":         _FRIENDLY_LLM_ERROR,
         }
 
     return {
@@ -3904,20 +3905,15 @@ async def create_session_rating(body: SessionRatingCreate, userId: str = Depends
             if body.notes:
                 ctx += f" Athlete note: {body.notes}"
 
-            emergent_key = os.environ.get('EMERGENT_LLM_KEY', '')
-            import uuid as _uuid_mod
-            chat_id = str(_uuid_mod.uuid4())
-            from emergentintegrations.llm.chat import LlmChat as _LC, UserMessage as _UM
-            insight_chat = _LC(
-                api_key=emergent_key,
-                session_id=chat_id,
-                system_message=(
+            raw_insight = await _claude_complete(
+                system=(
                     "You are a strength coach. Give 1-2 sentences of post-session insight based on the data. "
                     "Be specific and actionable. Focus on recovery, readiness, or a performance signal. "
                     "No filler phrases. Max 60 words."
-                )
-            ).with_model("anthropic", "claude-sonnet-5-5")
-            raw_insight = await insight_chat.send_message(_UM(text=ctx))
+                ),
+                user_text=ctx,
+                max_tokens=300,
+            )
             ai_insight = raw_insight.strip()[:400]
         except Exception as e:
             logger.warning(f"[SessionRating] AI insight failed: {e}")
@@ -3999,7 +3995,6 @@ async def root():
 # ── OpenAI + Supabase for Pocket Coach ───────────────────────────────────────
 from openai import AsyncOpenAI
 from supabase import create_client
-from emergentintegrations.llm.chat import LlmChat, UserMessage
 import uuid
 
 _openai_client = None
@@ -4819,14 +4814,11 @@ async def _update_coach_memory(user_id: str):
         mem_doc = await db.coach_memory.find_one({"userId": user_id})
         existing = (mem_doc or {}).get("summary") or "(no memory yet)"
 
-        chat = LlmChat(
-            api_key=os.environ.get('EMERGENT_LLM_KEY', ''),
-            session_id=f"coachmem-{uuid.uuid4().hex[:8]}",
-            system_message=_MEMORY_SYSTEM_MSG,
-        ).with_model("anthropic", "claude-sonnet-5-5")
-        new_summary = await chat.send_message(UserMessage(
-            text=f"EXISTING MEMORY:\n{existing}\n\nNEW CONVERSATION EXCERPTS:\n{excerpts}"
-        ))
+        new_summary = await _claude_complete(
+            system=_MEMORY_SYSTEM_MSG,
+            user_text=f"EXISTING MEMORY:\n{existing}\n\nNEW CONVERSATION EXCERPTS:\n{excerpts}",
+            max_tokens=1200,
+        )
         new_summary = (new_summary or "").strip()[:1600]
         if not new_summary:
             return
@@ -4912,16 +4904,15 @@ async def correct_coach_memory(body: MemoryCorrectionRequest, userId: str = Depe
     mem_doc = await db.coach_memory.find_one({"userId": userId})
     existing = (mem_doc or {}).get("summary") or "(no memory yet)"
     try:
-        chat = LlmChat(
-            api_key=os.environ.get('EMERGENT_LLM_KEY', ''),
-            session_id=f"memfix-{uuid.uuid4().hex[:8]}",
-            system_message=_MEMORY_SYSTEM_MSG,
-        ).with_model("anthropic", "claude-sonnet-5-5")
-        new_summary = await chat.send_message(UserMessage(text=(
-            f"EXISTING MEMORY:\n{existing}\n\n"
-            f"USER CORRECTION (authoritative — the athlete stated this directly; it MUST be "
-            f"incorporated and MUST override any conflicting older content):\n{correction}"
-        )))
+        new_summary = await _claude_complete(
+            system=_MEMORY_SYSTEM_MSG,
+            user_text=(
+                f"EXISTING MEMORY:\n{existing}\n\n"
+                f"USER CORRECTION (authoritative — the athlete stated this directly; it MUST be "
+                f"incorporated and MUST override any conflicting older content):\n{correction}"
+            ),
+            max_tokens=1200,
+        )
     except Exception as e:
         logger.warning(f"[CoachMemory] correction failed for user={userId}: {e}")
         raise HTTPException(status_code=502, detail="Could not update coach memory — try again.")
@@ -5637,33 +5628,15 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
         f"{rag_section}{user_doc_rag_section}"
     )
 
-    # ── 9. Build chat with system prompt + history seeded via initial_messages
-    # Previously the code called chat.send_message() for each historic user
-    # message and never seeded assistant replies — that made N+1 real LLM calls
-    # per turn AND meant the coach literally could not see what it had said.
-    # Now we hand the actual user+assistant transcript to LlmChat.initial_messages
-    # so the model sees the real history in a single LLM call.
-    emergent_key = os.environ.get('EMERGENT_LLM_KEY', '')
-    session_id   = str(uuid.uuid4())
-
-    seeded_messages: list = [{"role": "system", "content": system_prompt}]
+    # ── 9. Build the conversation history for a single direct Anthropic call.
+    # The system prompt goes in the API's system field; the real user+assistant
+    # transcript is passed as prior turns so the coach sees what it already said.
+    _chat_history: list = []
     for _hm in limited_history:
         _role = getattr(_hm, "role", "") or ""
         _txt  = getattr(_hm, "content", "") or ""
-        if not _txt:
-            continue
-        if _role == "user":
-            seeded_messages.append({"role": "user", "content": [{"type": "text", "text": _txt}]})
-        elif _role == "assistant":
-            seeded_messages.append({"role": "assistant", "content": _txt})
-        # any other role is ignored
-
-    chat = LlmChat(
-        api_key=emergent_key,
-        session_id=session_id,
-        system_message=system_prompt,
-        initial_messages=seeded_messages,
-    ).with_model("anthropic", "claude-sonnet-5-5")
+        if _txt and _role in ("user", "assistant"):
+            _chat_history.append({"role": _role, "content": _txt})
 
     # ── 9b. Build today's exercise lists for write-action resolution ──────────
     # Prescribed: from today's session in the plan (has sessionExerciseId).
@@ -5709,9 +5682,14 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
     except Exception:
         _today_added = []
 
-    # ── 9c. Single LLM call — history is already seeded in initial_messages ──
+    # ── 9c. Single LLM call — history passed as prior turns ──────────────────
     try:
-        response_text = await chat.send_message(UserMessage(text=request.message))
+        response_text = await _claude_complete(
+            system=system_prompt,
+            user_text=request.message,
+            history=_chat_history,
+            max_tokens=4000,
+        )
     except Exception as _llm_err:
         # LLM/proxy auth, timeout, or budget errors must not 500 the chat.
         logger.error(f"[CoachChat] LLM call failed for user={userId}: {_llm_err}")
@@ -7988,14 +7966,6 @@ async def get_weekly_review(userId: str = Depends(get_current_user)):
                 ))
             context = "\n".join(context_lines)
 
-            emergent_key = os.environ.get('EMERGENT_LLM_KEY', '')
-            from emergentintegrations.llm.chat import LlmChat as _LC, UserMessage as _UM
-            chat = _LC(
-                api_key=emergent_key,
-                session_id=str(uuid.uuid4()),
-                system_message="You are an expert strength coach writing weekly training reviews. Be specific, data-driven, and use a direct coaching voice. Return ONLY valid JSON.",
-            ).with_model("anthropic", "claude-sonnet-5-5")
-
             ai_prompt = f"""{context}
 
 Write a weekly review as JSON (no markdown):
@@ -8006,7 +7976,11 @@ Write a weekly review as JSON (no markdown):
   "nextWeekFocus": "1-2 concrete action items for next training week"
 }}"""
 
-            raw = await chat.send_message(_UM(text=ai_prompt))
+            raw = await _claude_complete(
+                system="You are an expert strength coach writing weekly training reviews. Be specific, data-driven, and use a direct coaching voice. Return ONLY valid JSON.",
+                user_text=ai_prompt,
+                max_tokens=1500,
+            )
             j = re.search(r'\{.*\}', raw, re.DOTALL)
             if j:
                 review_data = json.loads(j.group())
