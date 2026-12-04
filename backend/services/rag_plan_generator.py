@@ -149,19 +149,16 @@ Rules:
 
     # Step 6: Call AI
     try:
-        emergent_key = os.environ.get('EMERGENT_LLM_KEY', '')
-        if not emergent_key:
-            logger.warning("[RAG Plan] No EMERGENT_LLM_KEY — returning base plan")
+        if not os.environ.get('ANTHROPIC_API_KEY'):
+            logger.warning("[RAG Plan] No ANTHROPIC_API_KEY — returning base plan")
             return plan
 
-        from emergentintegrations.llm.chat import LlmChat, UserMessage
-        chat = LlmChat(
-            api_key=emergent_key,
-            session_id=str(uuid.uuid4()),
-            system_message="You are an expert sports scientist providing evidence-based training recommendations. Return ONLY valid JSON with no markdown.",
-        ).with_model("openai", "gpt-4o-mini")
-
-        raw = await chat.send_message(UserMessage(text=prompt))
+        from services.claude_client import claude_complete
+        raw = await claude_complete(
+            system="You are an expert sports scientist providing evidence-based training recommendations. Return ONLY valid JSON with no markdown.",
+            user_text=prompt,
+            max_tokens=1500,
+        )
 
         # Extract JSON from response (guard against markdown wrapping)
         json_match = re.search(r'\{.*\}', raw, re.DOTALL)

@@ -4553,7 +4553,7 @@ class CoachRequest(BaseModel):
 
 
 # ── Coach write-action: add exercise to today's session ───────────────────────
-# The coach (Claude via emergentintegrations) emits a structured
+# The coach (Claude via services.claude_client) emits a structured
 # <ADD_EXERCISE>{json}</ADD_EXERCISE> tag. That JSON is UNTRUSTED model output, so
 # every field is validated/clamped/sanitised here before it is ever returned to
 # the client. Malformed input is repaired to safe defaults, never raised.
@@ -7453,18 +7453,12 @@ async def upload_program(body: UploadRequest, userId: str = Depends(get_current_
         messages_content.append({"type": "text", "text": f"Additional context from user: {body.context}"})
 
     try:
-        emergent_key = os.environ.get('EMERGENT_LLM_KEY', '')
-        if not emergent_key:
+        if not os.environ.get('ANTHROPIC_API_KEY'):
             return {"success": False, "error": "AI unavailable", "analysis": None}
 
-        from emergentintegrations.llm.chat import LlmChat, UserMessage
-        chat = LlmChat(
-            api_key=emergent_key,
-            session_id=str(uuid.uuid4()),
-            system_message="You are an expert strength coach analyzing a client's workout program documents. Extract structured data. Return ONLY valid JSON.",
-        ).with_model("openai", "gpt-4o")
+        from services.claude_client import claude_complete
 
-        # For emergentintegrations, send as text description of the images
+        # Send as text description of the images
         prompt = "Analyze the uploaded workout program. "
         for f in body.files[:5]:
             if f.mimeType.startswith("image/"):
@@ -7485,7 +7479,11 @@ async def upload_program(body: UploadRequest, userId: str = Depends(get_current_
                    '"exercises": [{"name": "...", "sets": 5, "reps": "5", "weight": "225"}]}], '
                    '"notes": "..."}')
 
-        raw = await chat.send_message(UserMessage(text=prompt))
+        raw = await claude_complete(
+            system="You are an expert strength coach analyzing a client's workout program documents. Extract structured data. Return ONLY valid JSON.",
+            user_text=prompt,
+            max_tokens=4000,
+        )
         json_match = re.search(r'\{.*\}', raw, re.DOTALL)
         analysis = json.loads(json_match.group()) if json_match else {"raw": raw[:500]}
 
@@ -7513,20 +7511,10 @@ async def upload_medical(body: UploadRequest, userId: str = Depends(get_current_
         raise HTTPException(status_code=400, detail="No files provided")
 
     try:
-        emergent_key = os.environ.get('EMERGENT_LLM_KEY', '')
-        if not emergent_key:
+        if not os.environ.get('ANTHROPIC_API_KEY'):
             return {"success": False, "error": "AI unavailable", "conditions": []}
 
-        from emergentintegrations.llm.chat import LlmChat, UserMessage
-        chat = LlmChat(
-            api_key=emergent_key,
-            session_id=str(uuid.uuid4()),
-            system_message=(
-                "You are a sports medicine AI assistant analyzing medical documents for a strength training program. "
-                "Identify conditions, injuries, and limitations that affect training. "
-                "Be conservative — recommend safe modifications. Return ONLY valid JSON."
-            ),
-        ).with_model("openai", "gpt-4o")
+        from services.claude_client import claude_complete
 
         prompt = "Analyze these medical documents for a strength training athlete.\n\n"
         for f in body.files[:5]:
@@ -7551,7 +7539,15 @@ async def upload_medical(body: UploadRequest, userId: str = Depends(get_current_
                    '"prehab": [{"name": "Terminal Knee Extension", "prescription": "3x15"}]}], '
                    '"summary": "Overall assessment in 1-2 sentences"}')
 
-        raw = await chat.send_message(UserMessage(text=prompt))
+        raw = await claude_complete(
+            system=(
+                "You are a sports medicine AI assistant analyzing medical documents for a strength training program. "
+                "Identify conditions, injuries, and limitations that affect training. "
+                "Be conservative — recommend safe modifications. Return ONLY valid JSON."
+            ),
+            user_text=prompt,
+            max_tokens=4000,
+        )
         json_match = re.search(r'\{.*\}', raw, re.DOTALL)
         analysis = json.loads(json_match.group()) if json_match else {"conditions": [], "summary": raw[:300]}
 
@@ -8475,19 +8471,17 @@ async def start_rehab_protocol(body: dict, userId: str = Depends(get_current_use
                 _openai_client, _supabase_client, count=3,
             )
             if passages:
-                emergent_key = os.environ.get('EMERGENT_LLM_KEY', '')
                 context = "\n\n".join(p.get('content', '')[:300] for p in passages[:3])
-                from emergentintegrations.llm.chat import LlmChat as _LC2, UserMessage as _UM2
-                chat = _LC2(
-                    api_key=emergent_key,
-                    session_id=str(uuid.uuid4()),
-                    system_message="You are a sports physiotherapist. Return only valid JSON, no markdown.",
-                ).with_model("openai", "gpt-4o-mini")
-                raw = await chat.send_message(_UM2(text=(
-                    f"Based on this research:\n{context}\n\n"
-                    f"Suggest 1-2 additional exercises for acute phase {injury_key} rehab.\n"
-                    "Return JSON: {\"additions\": [{\"name\": \"...\", \"prescription\": \"...\", \"notes\": \"...\"}]}"
-                )))
+                from services.claude_client import claude_complete as _cc2
+                raw = await _cc2(
+                    system="You are a sports physiotherapist. Return only valid JSON, no markdown.",
+                    user_text=(
+                        f"Based on this research:\n{context}\n\n"
+                        f"Suggest 1-2 additional exercises for acute phase {injury_key} rehab.\n"
+                        "Return JSON: {\"additions\": [{\"name\": \"...\", \"prescription\": \"...\", \"notes\": \"...\"}]}"
+                    ),
+                    max_tokens=500,
+                )
                 jm = re.search(r'\{.*\}', raw, re.DOTALL)
                 if jm:
                     parsed = json.loads(jm.group())
@@ -8958,19 +8952,17 @@ async def get_competition_status(userId: str = Depends(get_current_user)):
                 _openai_client, _supabase_client, count=2,
             )
             if passages:
-                emergent_key = os.environ.get('EMERGENT_LLM_KEY', '')
                 context = "\n".join(p.get('content', '')[:200] for p in passages[:2])
-                from emergentintegrations.llm.chat import LlmChat as _LC3, UserMessage as _UM3
-                chat = _LC3(
-                    api_key=emergent_key,
-                    session_id=str(uuid.uuid4()),
-                    system_message="You are an elite powerlifting coach. Be specific and direct. Max 1 sentence.",
-                ).with_model("openai", "gpt-4o-mini")
-                rag_tip = await chat.send_message(_UM3(text=(
-                    f"Research context:\n{context}\n\n"
-                    f"Give ONE specific coaching tip for {weeks_out} weeks out from competition. "
-                    "Keep it under 20 words."
-                )))
+                from services.claude_client import claude_complete as _cc3
+                rag_tip = await _cc3(
+                    system="You are an elite powerlifting coach. Be specific and direct. Max 1 sentence.",
+                    user_text=(
+                        f"Research context:\n{context}\n\n"
+                        f"Give ONE specific coaching tip for {weeks_out} weeks out from competition. "
+                        "Keep it under 20 words."
+                    ),
+                    max_tokens=200,
+                )
         except Exception as e:
             logger.warning(f"[Competition] RAG tip failed: {e}")
 
@@ -9068,13 +9060,7 @@ async def check_exercise_rotation(userId: str = Depends(get_current_user)):
             )
             rag_context = "\n".join(p.get('content', '')[:200] for p in passages[:3]) if passages else ""
 
-            emergent_key = os.environ.get('EMERGENT_LLM_KEY', '')
-            from emergentintegrations.llm.chat import LlmChat as _LC4, UserMessage as _UM4
-            chat = _LC4(
-                api_key=emergent_key,
-                session_id=str(uuid.uuid4()),
-                system_message="You are a strength coach. Return only valid JSON, no markdown.",
-            ).with_model("openai", "gpt-4o-mini")
+            from services.claude_client import claude_complete as _cc4
 
             prompt = (
                 f"Athlete goal: {goal}. Injuries: {injuries}.\n"
@@ -9085,7 +9071,11 @@ async def check_exercise_rotation(userId: str = Depends(get_current_user)):
                 "{\"original\": \"exercise\", \"replacement\": \"suggestion\", \"reason\": \"brief reason under 12 words\"}"
                 "]}"
             )
-            raw = await chat.send_message(_UM4(text=prompt))
+            raw = await _cc4(
+                system="You are a strength coach. Return only valid JSON, no markdown.",
+                user_text=prompt,
+                max_tokens=1000,
+            )
             jm = re.search(r'\{.*\}', raw, re.DOTALL)
             if jm:
                 suggestions = json.loads(jm.group()).get("suggestions", [])

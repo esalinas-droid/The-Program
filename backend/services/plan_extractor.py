@@ -2,7 +2,7 @@
 services/plan_extractor.py — LLM-powered training program extraction (Prompt 7B).
 
 Converts raw parsedText from a user-uploaded document into a full AnnualPlan
-using GPT-4o. Called by POST /api/documents/{id}/build-plan.
+using Claude (services.claude_client). Called by POST /api/documents/{id}/build-plan.
 
 IMPORTANT: This module is import-only at call time (never at server startup) to
 avoid circular imports with server.py.
@@ -64,10 +64,10 @@ def _infer_session_type(name: str) -> str:
 
 # ── Approximate cost calculator ───────────────────────────────────────────────
 def _approx_cost(input_chars: int, output_chars: int) -> float:
-    """GPT-4o pricing: $5/1M input, $15/1M output tokens. ~4 chars/token."""
+    """Claude Sonnet pricing: $3/1M input, $15/1M output tokens. ~4 chars/token."""
     input_tokens  = input_chars  / 4.0
     output_tokens = output_chars / 4.0
-    return round((input_tokens * 5 + output_tokens * 15) / 1_000_000, 5)
+    return round((input_tokens * 3 + output_tokens * 15) / 1_000_000, 5)
 
 
 # ── LLM system prompt ─────────────────────────────────────────────────────────
@@ -172,16 +172,14 @@ async def extract_plan_from_text(
     parsed_text: str,
     profile: dict,
     prs: list[dict],
-    emergent_key: str,
 ) -> dict:
     """
-    Call GPT-4o to extract a structured plan from parsedText.
+    Call Claude to extract a structured plan from parsedText.
 
     Args:
         parsed_text:   The raw text extracted from the uploaded document.
         profile:       The user's AthleteProfile dict (for context injection).
         prs:           List of the user's recent PRs (for weight sanity-checking).
-        emergent_key:  The EMERGENT_LLM_KEY for emergentintegrations.
 
     Returns:
         dict with keys: extracted (dict), input_chars (int), output_chars (int),
@@ -190,7 +188,7 @@ async def extract_plan_from_text(
     Raises:
         RuntimeError on LLM call failure.
     """
-    from emergentintegrations.llm.chat import LlmChat, UserMessage
+    from services.claude_client import claude_complete
 
     # ── Build profile context ────────────────────────────────────────────────
     injuries     = profile.get("injuryFlags") or []
@@ -209,7 +207,7 @@ async def extract_plan_from_text(
             pr_lines.append(f"  - {lift}: {wt} {units} × {reps}")
     pr_text = "\n".join(pr_lines) if pr_lines else "  (no PRs on record)"
 
-    # ── Truncate parsed_text to 80K chars to stay well within GPT-4o context ─
+    # ── Truncate parsed_text to 80K chars to stay well within model context ──
     MAX_INPUT_CHARS = 80_000
     text_to_send = parsed_text[:MAX_INPUT_CHARS]
     truncated_note = ""
@@ -238,16 +236,14 @@ Remember: output ONLY the JSON object, no other text."""
     input_chars = len(EXTRACTION_SYSTEM_PROMPT) + len(user_prompt)
     t_start = time.time()
 
-    chat = LlmChat(
-        api_key=emergent_key,
-        session_id=str(uuid.uuid4()),
-        system_message=EXTRACTION_SYSTEM_PROMPT,
-    ).with_model("openai", "gpt-4o")
-
     try:
-        raw_response = await chat.send_message(UserMessage(text=user_prompt))
+        raw_response = await claude_complete(
+            system=EXTRACTION_SYSTEM_PROMPT,
+            user_text=user_prompt,
+            max_tokens=8000,
+        )
     except Exception as exc:
-        raise RuntimeError(f"GPT-4o LLM call failed: {exc}") from exc
+        raise RuntimeError(f"LLM call failed: {exc}") from exc
 
     latency = round(time.time() - t_start, 2)
     output_chars = len(raw_response or "")

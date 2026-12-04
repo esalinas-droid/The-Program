@@ -25,9 +25,10 @@ numpy>=1.26.0
 python-multipart>=0.0.9
 jq>=1.6.0
 typer>=0.9.0
-emergentintegrations==0.1.0
 anthropic>=2.0.0
-openai>=1.0.0
+# openai 2.x rejects a blank api_key at client construction (server.py load_models
+# builds AsyncOpenAI unconditionally); 1.99.9 is the long-tested version in prod.
+openai>=1.99,<2
 supabase==2.30.0
 resend==2.27.0
 

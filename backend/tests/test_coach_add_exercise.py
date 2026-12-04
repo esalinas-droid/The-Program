@@ -11,7 +11,7 @@ Verifies:
 5. Context freshness — coach honours the `current_session` snapshot (2b)
 6. Regression — existing response fields still present; PROGRAM_CHANGE still works
 
-Real LLM calls hit Claude via emergentintegrations; output is non-deterministic
+Real LLM calls hit Claude via the direct Anthropic API; output is non-deterministic
 so where the LLM's cooperation is required we retry the message a couple of
 times before concluding failure (per the request).
 """

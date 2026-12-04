@@ -358,12 +358,11 @@ async def build_plan_from_document(
     import os as _os
     from server import db
 
-    # ── Guard: EMERGENT_LLM_KEY must be present ──────────────────────────────
-    emergent_key = _os.environ.get("EMERGENT_LLM_KEY", "")
-    if not emergent_key:
+    # ── Guard: ANTHROPIC_API_KEY must be present ─────────────────────────────
+    if not _os.environ.get("ANTHROPIC_API_KEY"):
         raise HTTPException(
             status_code=503,
-            detail="AI extraction unavailable — EMERGENT_LLM_KEY not configured.",
+            detail="AI extraction unavailable — ANTHROPIC_API_KEY not configured.",
         )
 
     # ── Validate document ownership and parse state ──────────────────────────
@@ -403,7 +402,6 @@ async def build_plan_from_document(
             parsed_text  = parsed_text,
             profile      = profile_doc,
             prs          = prs_docs,
-            emergent_key = emergent_key,
         )
         extracted  = extraction_meta["extracted"]
         confidence = extracted.get("confidence", {})

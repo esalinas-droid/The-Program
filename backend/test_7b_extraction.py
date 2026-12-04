@@ -11,8 +11,8 @@ import time
 sys.path.insert(0, "/app/backend")
 
 # Read the key from the real environment only — never embed a literal.
-if not os.environ.get("EMERGENT_LLM_KEY"):
-    print("SKIP: EMERGENT_LLM_KEY is not set in the environment; "
+if not os.environ.get("ANTHROPIC_API_KEY"):
+    print("SKIP: ANTHROPIC_API_KEY is not set in the environment; "
           "set it (e.g. in backend/.env) before running this test.")
     sys.exit(0)
 
@@ -137,7 +137,6 @@ async def test_format(fmt_name: str, text: str) -> dict:
             parsed_text  = text,
             profile      = MOCK_PROFILE,
             prs          = MOCK_PRS,
-            emergent_key = os.environ["EMERGENT_LLM_KEY"],
         )
         latency   = result["latency_seconds"]
         cost      = result["approx_cost_usd"]
