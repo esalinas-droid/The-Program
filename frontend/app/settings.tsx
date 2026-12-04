@@ -9,7 +9,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, FONTS, RADIUS } from '../src/constants/theme';
 import { getProfile, saveProfile, clearAthleteLocalState } from '../src/utils/storage';
-import { profileApi, planApi, authApi, coachApi, InjuryPreviewResult } from '../src/utils/api';
+import { profileApi, planApi, authApi, coachApi, calendarApi, InjuryPreviewResult } from '../src/utils/api';
 import { TOUR_VERSION_CONSTANT } from '../src/components/TourOverlay';
 import { AthleteProfile, InjuryDetail } from '../src/types';
 import { clearAuth, getStoredUser, getAuthToken } from '../src/utils/auth';
@@ -446,6 +446,52 @@ export default function SettingsScreen() {
   // ── Rebuild modal state ───────────────────────────────────────────────────
   const [showRebuildModal, setShowRebuildModal] = useState(false);
 
+  // ── Training-days editor state ─────────────────────────────────────────────
+  // Lets the athlete change WHICH weekdays they train after the program is
+  // generated. The number of sessions per week is baked into the plan, so
+  // changing the count routes through Update My Program (rebuild) instead.
+  const [showDaysModal, setShowDaysModal] = useState(false);
+  const [editDays, setEditDays] = useState<string[]>([]);
+  const [savingDays, setSavingDays] = useState(false);
+  const WEEK_DAYS: { key: string; label: string }[] = [
+    { key: 'monday', label: 'Mon' }, { key: 'tuesday', label: 'Tue' },
+    { key: 'wednesday', label: 'Wed' }, { key: 'thursday', label: 'Thu' },
+    { key: 'friday', label: 'Fri' }, { key: 'saturday', label: 'Sat' },
+    { key: 'sunday', label: 'Sun' },
+  ];
+  const trainingDaysCount = (profile as any)?.trainingDaysCount || 4;
+
+  const openDaysModal = () => {
+    const current: string[] = Array.isArray((profile as any)?.preferredDays)
+      ? [...(profile as any).preferredDays] : [];
+    setEditDays(current);
+    setShowDaysModal(true);
+  };
+
+  const toggleEditDay = (day: string) => {
+    setEditDays(prev => prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]);
+  };
+
+  const saveTrainingDays = async () => {
+    if (editDays.length !== trainingDaysCount) return;
+    setSavingDays(true);
+    try {
+      await calendarApi.updatePreferredDays({ preferredDays: editDays });
+      const updated: any = { ...(profile as any), preferredDays: editDays };
+      await saveProfile({ preferredDays: editDays } as any);
+      setProfile(updated);
+      setShowDaysModal(false);
+      Alert.alert(
+        'Training Days Updated ✓',
+        'Your calendar now follows the new schedule. If you have training reminders on, re-save them from the Calendar screen so they move too.',
+      );
+    } catch (e: any) {
+      Alert.alert('Error', `Could not save training days.\n\n${e?.message || 'Please try again.'}`);
+    } finally {
+      setSavingDays(false);
+    }
+  };
+
   // ── Mode-switch state ──────────────────────────────────────────────────────
   const [showModeSwitchModal, setShowModeSwitchModal] = useState(false);
   const [modeSwitching, setModeSwitching] = useState(false);
@@ -699,7 +745,22 @@ export default function SettingsScreen() {
             <>
               <InfoRow label="Current week"   value={`Week ${profile?.currentWeek || 1}`} />
               <InfoRow label="Program start"  value={formatDate(profile?.programStartDate)} />
-              <InfoRow label="Training days"  value={`${(profile as any)?.trainingDaysCount || 4} days/week`} last />
+              <TouchableOpacity
+                testID="training-days-row"
+                style={ir.row}
+                onPress={openDaysModal}
+                activeOpacity={0.7}
+              >
+                <Text style={ir.label}>Training days</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={ir.value}>
+                    {Array.isArray((profile as any)?.preferredDays) && (profile as any).preferredDays.length
+                      ? (profile as any).preferredDays.map((d: string) => d.charAt(0).toUpperCase() + d.slice(1, 3)).join(' · ')
+                      : `${trainingDaysCount} days/week`}
+                  </Text>
+                  <MaterialCommunityIcons name="pencil-outline" size={13} color={COLORS.accent} />
+                </View>
+              </TouchableOpacity>
             </>
           )}
         </View>
@@ -1454,6 +1515,65 @@ export default function SettingsScreen() {
         </View>
       </Modal>
 
+      {/* ── TRAINING DAYS EDITOR ─────────────────────────────────────────── */}
+      <Modal visible={showDaysModal} transparent animationType="slide" onRequestClose={() => setShowDaysModal(false)}>
+        <View style={s.previewOverlay}>
+          <View style={s.previewSheet}>
+            <View style={s.previewHeader}>
+              <MaterialCommunityIcons name="calendar-edit" size={22} color={COLORS.accent} />
+              <Text style={s.previewTitle}>Training Days</Text>
+            </View>
+            <Text style={s.previewSummary}>
+              Pick the {trainingDaysCount} days you train. Your calendar and training reminders follow this schedule.
+            </Text>
+            <View style={s.dayChipRow}>
+              {WEEK_DAYS.map(d => {
+                const active = editDays.includes(d.key);
+                return (
+                  <TouchableOpacity
+                    key={d.key}
+                    testID={`day-chip-${d.key}`}
+                    style={[s.dayChip, active && s.dayChipActive]}
+                    onPress={() => toggleEditDay(d.key)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[s.dayChipTxt, active && s.dayChipTxtActive]}>{d.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            {editDays.length !== trainingDaysCount && (
+              <Text style={s.dayChipHint}>
+                {editDays.length > trainingDaysCount
+                  ? `That's ${editDays.length} days — your program has ${trainingDaysCount} sessions a week. Unpick ${editDays.length - trainingDaysCount}.`
+                  : `Pick ${trainingDaysCount - editDays.length} more day${trainingDaysCount - editDays.length === 1 ? '' : 's'} (${editDays.length}/${trainingDaysCount}).`}
+              </Text>
+            )}
+            <Text style={s.dayChipNote}>
+              Want to train more or fewer days per week? That changes your whole program — use Update My Program instead.
+            </Text>
+            <View style={[s.previewActions, { marginTop: SPACING.lg }]}>
+              <TouchableOpacity
+                style={[s.acceptBtn, (editDays.length !== trainingDaysCount || savingDays) && { opacity: 0.4 }]}
+                disabled={editDays.length !== trainingDaysCount || savingDays}
+                onPress={saveTrainingDays}
+                activeOpacity={0.85}
+              >
+                {savingDays
+                  ? <ActivityIndicator color={COLORS.primary} />
+                  : (<>
+                      <MaterialCommunityIcons name="check" size={18} color={COLORS.primary} />
+                      <Text style={s.acceptBtnText}>Save Training Days</Text>
+                    </>)}
+              </TouchableOpacity>
+              <TouchableOpacity style={s.cancelPreviewBtn} onPress={() => setShowDaysModal(false)} activeOpacity={0.8}>
+                <Text style={s.cancelPreviewText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {/* ── BETA RESET TYPED CONFIRMATION MODAL ──────────────────────────── */}
       <Modal visible={showBetaResetModal} transparent animationType="slide" onRequestClose={() => setShowBetaResetModal(false)}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -1691,6 +1811,14 @@ const s = StyleSheet.create({
   injDetailName:     { fontSize: FONTS.sizes.sm, color: '#E55757', fontWeight: FONTS.weights.semibold, flex: 1, marginRight: SPACING.sm },
   injSegRow:         { flexDirection: 'row', gap: SPACING.xs },
   injSegBtn:         { flex: 1, paddingVertical: 7, borderRadius: RADIUS.md, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center', minHeight: 30 },
+  // Training-days editor
+  dayChipRow:        { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm, marginTop: SPACING.md },
+  dayChip:           { paddingVertical: 10, paddingHorizontal: 14, borderRadius: RADIUS.md, borderWidth: 1, borderColor: COLORS.border, backgroundColor: 'transparent', minWidth: 52, alignItems: 'center' },
+  dayChipActive:     { borderColor: COLORS.accent, backgroundColor: 'rgba(201,168,76,0.12)' },
+  dayChipTxt:        { color: '#888', fontSize: 13, fontWeight: '600' as any },
+  dayChipTxtActive:  { color: COLORS.accent },
+  dayChipHint:       { color: COLORS.accent, fontSize: 12, marginTop: SPACING.md },
+  dayChipNote:       { color: '#666', fontSize: 12, lineHeight: 17, marginTop: SPACING.md },
   injSegBtnActive:   { backgroundColor: 'rgba(201,168,76,0.15)', borderColor: COLORS.accent },
   injSegTxt:         { fontSize: 10, color: COLORS.text.secondary, fontWeight: FONTS.weights.medium },
   injSegTxtActive:   { color: COLORS.accent, fontWeight: FONTS.weights.semibold },

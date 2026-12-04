@@ -449,29 +449,53 @@ export default function OnboardingIntake() {
         setDays(daysCount);
         setSelectedDays(p.preferredDays?.length ? p.preferredDays : (DAY_MAP[daysCount] || []));
 
-        // Step 7 — Primary weaknesses
-        if (p.primaryWeaknesses?.length) setPrimaryWeaknesses(p.primaryWeaknesses);
+        // Steps 7/8/9/13 — the SITUATIONAL answers (weaknesses, equipment,
+        // cardio, injuries, where you train). These change between programs,
+        // so silently pre-selecting last time's answers made every new program
+        // inherit stale choices. Facts above (name, maxes, bodyweight, …) are
+        // still pre-filled; these are offered as an explicit choice instead.
+        const hadSituational =
+          (p.primaryWeaknesses?.length || p.specialtyEquipment?.length ||
+           p.cardioPreferences?.length || p.gymTypes?.length ||
+           p.injuryFlags?.length || (p as any).injuryDetails?.length);
+        const applyPreviousAnswers = () => {
+          // Step 7 — Primary weaknesses
+          if (p.primaryWeaknesses?.length) setPrimaryWeaknesses(p.primaryWeaknesses);
 
-        // Step 8 — Specialty equipment
-        if (p.specialtyEquipment?.length) setSpecialtyEquipment(p.specialtyEquipment);
+          // Step 8 — Specialty equipment
+          if (p.specialtyEquipment?.length) setSpecialtyEquipment(p.specialtyEquipment);
 
-        // Cardio preferences
-        if (p.cardioPreferences?.length) setCardioPreferences(p.cardioPreferences);
+          // Cardio preferences
+          if (p.cardioPreferences?.length) setCardioPreferences(p.cardioPreferences);
 
-        // Step 9 — Injuries (ensure at least 'None' so canContinue passes)
-        const inj: string[] = p.injuryFlags || [];
-        const dets: any[] = (p as any).injuryDetails || [];
-        const injNames = Array.from(new Set([...inj, ...dets.map((d: any) => d.name).filter(Boolean)]));
-        setInjuries(injNames.length > 0 ? injNames : ['None']);
-        if (dets.length) {
-          const meta: Record<string, any> = {};
-          const pain: Record<string, number> = {};
-          dets.forEach((d: any) => {
-            if (d?.name) meta[d.name] = { severity: d.severity || 'moderate', status: d.status || 'active' };
-            if (d?.name && typeof d?.painLevel === 'number') pain[d.name] = d.painLevel;
-          });
-          setInjuryMeta(meta);
-          if (Object.keys(pain).length) setInjuryPain(pain);
+          // Step 9 — Injuries (ensure at least 'None' so canContinue passes)
+          const inj: string[] = p.injuryFlags || [];
+          const dets: any[] = (p as any).injuryDetails || [];
+          const injNames = Array.from(new Set([...inj, ...dets.map((d: any) => d.name).filter(Boolean)]));
+          setInjuries(injNames.length > 0 ? injNames : ['None']);
+          if (dets.length) {
+            const meta: Record<string, any> = {};
+            const pain: Record<string, number> = {};
+            dets.forEach((d: any) => {
+              if (d?.name) meta[d.name] = { severity: d.severity || 'moderate', status: d.status || 'active' };
+              if (d?.name && typeof d?.painLevel === 'number') pain[d.name] = d.painLevel;
+            });
+            setInjuryMeta(meta);
+            if (Object.keys(pain).length) setInjuryPain(pain);
+          }
+
+          // Step 13 — Where you train
+          if (p.gymTypes?.length) setGymTypes(p.gymTypes);
+        };
+        if (hadSituational) {
+          Alert.alert(
+            'Use your previous answers?',
+            'Want to pre-fill what you told us last time about weaknesses, equipment, injuries, and where you train? You can still change anything.',
+            [
+              { text: 'Start fresh', style: 'cancel' },
+              { text: 'Use previous answers', onPress: applyPreviousAnswers },
+            ],
+          );
         }
 
         // Step 11 — Recovery
@@ -482,8 +506,7 @@ export default function OnboardingIntake() {
         if (p.stressLevel)    setStressLevel(p.stressLevel);
         if (p.occupationType) setOccupationType(p.occupationType);
 
-        // Step 13 — Gym + Competition
-        if (p.gymTypes?.length) setGymTypes(p.gymTypes);
+        // Step 13 — Competition
         if (p.hasCompetition != null) setHasCompetition(p.hasCompetition);
         if (p.competitionType) setCompetitionType(p.competitionType);
         if (p.competitionDate) setCompetitionDate(p.competitionDate);
