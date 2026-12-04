@@ -1480,33 +1480,52 @@ async def save_added_exercises(body: dict, userId: str = Depends(get_current_use
     the day's record, which is how the client clears it.
     """
     day = body.get("date") or datetime.now().strftime("%Y-%m-%d")
+    has_exercises = "exercises" in body
+    has_skipped   = "skipped" in body
     exercises = body.get("exercises") or []
+    skipped   = body.get("skipped") or []
     if not isinstance(exercises, list):
         raise HTTPException(status_code=422, detail="exercises must be a list")
+    if not isinstance(skipped, list):
+        raise HTTPException(status_code=422, detail="skipped must be a list")
     exercises = exercises[:_MAX_ADDED_EXERCISES]
+    skipped   = skipped[:_MAX_ADDED_EXERCISES]
 
-    if exercises:
+    # The two halves of a day's override (exercises added, prescribed exercises
+    # skipped/replaced) are stored in ONE record but written by different client
+    # paths — only overwrite the half the caller actually sent.
+    existing = await db.session_added_exercises.find_one({"userId": userId, "date": day}) or {}
+    final_exercises = exercises if has_exercises else (existing.get("exercises") or [])
+    final_skipped   = skipped   if has_skipped   else (existing.get("skipped") or [])
+
+    if final_exercises or final_skipped:
         await db.session_added_exercises.update_one(
             {"userId": userId, "date": day},
             {"$set": {
                 "userId":    userId,
                 "date":      day,
-                "exercises": exercises,
+                "exercises": final_exercises,
+                "skipped":   final_skipped,
                 "updatedAt": datetime.now(timezone.utc).isoformat(),
             }},
             upsert=True,
         )
     else:
         await db.session_added_exercises.delete_one({"userId": userId, "date": day})
-    return {"date": day, "count": len(exercises)}
+    return {"date": day, "count": len(final_exercises), "skippedCount": len(final_skipped)}
 
 
 @api_router.get("/session/added-exercises")
 async def get_added_exercises(date: str = None, userId: str = Depends(get_current_user)):
-    """The exercises this athlete added to the given day, from any device."""
+    """The exercises this athlete added to the given day — and the prescribed
+    exercises they removed/replaced for that day — from any device."""
     day = date or datetime.now().strftime("%Y-%m-%d")
     doc = await db.session_added_exercises.find_one({"userId": userId, "date": day})
-    return {"date": day, "exercises": (doc or {}).get("exercises", [])}
+    return {
+        "date": day,
+        "exercises": (doc or {}).get("exercises", []),
+        "skipped":   (doc or {}).get("skipped", []),
+    }
 
 
 # ── Data export ────────────────────────────────────────────────────────────────
@@ -2258,8 +2277,8 @@ async def undo_reschedule(original_date: str, userId: str = Depends(get_current_
 async def update_preferred_days(body: dict, userId: str = Depends(get_current_user)):
     """Update the user's preferred training days and notification time."""
     raw_days         = body.get("preferredDays", []) or []
-    notif_hour       = body.get("notificationHour", 7)
-    notif_minute     = body.get("notificationMinute", 0)
+    notif_hour       = body.get("notificationHour")
+    notif_minute     = body.get("notificationMinute")
 
     # Only real day names are stored. Abbreviations or typos used to be saved
     # as-is, and the calendar generator silently produced zero events for them.
@@ -2271,13 +2290,17 @@ async def update_preferred_days(body: dict, userId: str = Depends(get_current_us
             detail="Pick at least one training day, using full day names like 'monday'.",
         )
 
+    # Only touch the notification time when the caller sent one — the Settings
+    # training-days editor updates days alone and must not reset a stored
+    # reminder time back to a default.
+    set_fields: dict = {"preferredDays": preferred_days}
+    if notif_hour is not None:
+        set_fields["notificationHour"] = notif_hour
+    if notif_minute is not None:
+        set_fields["notificationMinute"] = notif_minute
     await db.profile.update_one(
         {"userId": userId},
-        {"$set": {
-            "preferredDays":     preferred_days,
-            "notificationHour":  notif_hour,
-            "notificationMinute": notif_minute,
-        }},
+        {"$set": set_fields},
         upsert=True,
     )
     return {"success": True, "preferredDays": preferred_days}
@@ -5193,14 +5216,35 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
 
                 if _fs:
                     _ex_lines = []
+                    _has_plan_warmup = False
                     for _ex in (_fs.exercises or []):
                         _cat   = _ex.category.value if hasattr(_ex.category, "value") else str(_ex.category)
+                        if _cat == "warmup":
+                            _has_plan_warmup = True
                         _presc = _ex.prescription or "(see prescription)"
                         _ex_lines.append(f"  - {_ex.name} [{_cat}]: {_presc}")
+                    # Generated plans carry no warm-up exercises in session.exercises —
+                    # the Today screen fetches them from /warmup/today and shows them
+                    # client-side only. Pull the same personalized warm-up here so the
+                    # coach can see the full session, warm-ups included. (Cooldowns are
+                    # stored in the plan, so they are already in _ex_lines.)
+                    _wu_block = ""
+                    if not _has_plan_warmup:
+                        try:
+                            _wu = await _personalized_warmup_payload(userId)
+                            _wu_steps = _wu.get("steps") or []
+                            if _wu_steps:
+                                _wu_block = (
+                                    f"Warm-up ({_wu.get('title', 'Warm-Up')}, {_wu.get('duration', '')}):\n"
+                                    + "\n".join(f"  - {_st} [warmup]" for _st in _wu_steps) + "\n"
+                                )
+                        except Exception as _wu_err:
+                            logger.warning(f"[Coach] warm-up context unavailable: {_wu_err}")
                     today_session_context = (
                         f"Phase: {_fm.get('phase','?')} | Block: {_fm.get('block','?')} | Week {_fm.get('week','?')}\n"
                         f"Session Type: {_fs.sessionType}\n"
-                        f"Exercises:\n" + ("\n".join(_ex_lines) if _ex_lines else "  (none listed)")
+                        + _wu_block
+                        + "Exercises:\n" + ("\n".join(_ex_lines) if _ex_lines else "  (none listed)")
                     )
                 elif not today_session_context:
                     today_session_context = "Today: rest day — no prescribed session."
@@ -7309,17 +7353,20 @@ async def rebuild_plan(intake: _IntakeRequest, userId: str = Depends(get_current
         "trainingDaysCount": intake.frequency,
         "updatedAt": datetime.now(timezone.utc),
     }
-    if injury_flags:
-        profile_update["injuryFlags"] = injury_flags
+    profile_update["injuryFlags"] = injury_flags
     _apply_intake_profile_extras(profile_update, intake, profile_doc, injury_flags)
     if intake.bodyweight:
         profile_update["currentBodyweight"] = intake.bodyweight
-    if intake.primaryWeaknesses:
-        profile_update["primaryWeaknesses"] = intake.primaryWeaknesses
-    if intake.specialtyEquipment:
-        profile_update["specialtyEquipment"] = intake.specialtyEquipment
-    if intake.cardioPreferences:
-        profile_update["cardioPreferences"] = intake.cardioPreferences
+    # A rebuild sends the COMPLETE questionnaire state, so empty lists are a
+    # deliberate "none of these" answer and must clear the stored value.
+    # (These used to be skip-if-empty, which resurrected cleared answers on
+    # the next rebuild's pre-fill.)
+    profile_update["primaryWeaknesses"]  = intake.primaryWeaknesses or []
+    profile_update["specialtyEquipment"] = intake.specialtyEquipment or []
+    profile_update["cardioPreferences"]  = intake.cardioPreferences or []
+    profile_update["gymTypes"]           = intake.gym or []
+    if not injury_flags:
+        profile_update["injuryDetails"] = []
     if intake.preferredDays:
         profile_update["preferredDays"] = [d.lower() for d in intake.preferredDays]
     else:
@@ -8305,12 +8352,11 @@ async def check_deload_needed(userId: str = Depends(get_current_user)):
 
 # ─── Task 11: Personalized Warm-Up ────────────────────────────────────────────
 
-@api_router.get("/warmup/today")
-async def get_personalized_warmup(userId: str = Depends(get_current_user)):
-    """
-    Return a personalized warm-up for today's session.
+async def _personalized_warmup_payload(userId: str) -> dict:
+    """Build the personalized warm-up for today's session.
     Tailored to: session focus (upper/lower), injury flags, and readiness score.
-    """
+    Shared by GET /warmup/today and the coach context builder so the coach
+    sees the same warm-up the Today screen shows."""
     profile_doc = await db.profile.find_one({"userId": userId})
     injuries = profile_doc.get("injuryFlags", []) if profile_doc else []
 
@@ -8428,6 +8474,12 @@ async def get_personalized_warmup(userId: str = Depends(get_current_user)):
         "hasInjuryModifications": inj_lower or inj_upper,
         "extended": extended,
     }
+
+
+@api_router.get("/warmup/today")
+async def get_personalized_warmup(userId: str = Depends(get_current_user)):
+    """Return a personalized warm-up for today's session."""
+    return await _personalized_warmup_payload(userId)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
