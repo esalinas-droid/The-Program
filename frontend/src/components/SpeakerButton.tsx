@@ -35,6 +35,10 @@ interface Props {
   text: string;
   /** When true, triggers playback once (guarded by autoPlayFiredRef). */
   autoPlay?: boolean;
+  /** Called when the one-shot auto-play actually fires, so the parent can
+   *  clear its trigger — otherwise a list remount re-arms the ref and the
+   *  same message plays again. */
+  onAutoPlayed?: () => void;
 }
 
 // ── ArrayBuffer → base64 helper (chunked to avoid stack overflow) ─────────────
@@ -49,7 +53,7 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
-export default function SpeakerButton({ text, autoPlay = false }: Props) {
+export default function SpeakerButton({ text, autoPlay = false, onAutoPlayed }: Props) {
   // Use a ref for state so startPlayback doesn't need speakerState in its deps
   const stateRef            = useRef<SpeakerState>('idle');
   const [visState, setVisState] = useState<SpeakerState>('idle');
@@ -172,10 +176,15 @@ export default function SpeakerButton({ text, autoPlay = false }: Props) {
   useEffect(() => {
     if (autoPlay && !autoPlayFiredRef.current) {
       autoPlayFiredRef.current = true;
+      // Tell the parent the trigger is consumed BEFORE playback starts — a
+      // FlatList remount resets autoPlayFiredRef, and a still-set trigger
+      // would replay the same message.
+      onAutoPlayed?.();
       // Short delay so the list render settles before audio fetch starts
       const t = setTimeout(startPlayback, 500);
       return () => clearTimeout(t);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoPlay, startPlayback]);
 
   // ── Tap handler ───────────────────────────────────────────────────────────

@@ -8,7 +8,7 @@ import { useRouter, useFocusEffect } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS, SPACING, FONTS, RADIUS } from '../../src/constants/theme';
-import { coachApi, logApi } from '../../src/utils/api';
+import { coachApi, logApi, programApi } from '../../src/utils/api';
 import { getProfile } from '../../src/utils/storage';
 import { getBlock, getPhase } from '../../src/utils/calculations';
 import { getLocalDateString } from '../../src/utils/dateHelpers';
@@ -96,6 +96,10 @@ async function persistCoachRemovePrescribed(sessionExerciseId: string, name: str
     if (existing.some((s: any) => s?.sessionExerciseId === sessionExerciseId)) return; // dedupe
     const next = [...existing, { sessionExerciseId, name }];
     await AsyncStorage.setItem(SKIPPED_EXERCISES_KEY, JSON.stringify({ date: todayStr, skipped: next }));
+    // Mirror to the server so the removal survives a reinstall / second device,
+    // like the added-exercise half of the same record.
+    programApi.saveSkippedExercises(next, todayStr)
+      .catch((e: any) => console.warn('[Coach] skip-list server mirror failed:', e));
   } catch (e) {
     console.warn('[Coach] persistCoachRemovePrescribed failed:', e);
     throw e;
@@ -151,6 +155,26 @@ async function buildCurrentSessionSnapshot(): Promise<string | null> {
         lines.push('Exercises the athlete added to today (not in the original prescription):');
         for (const e of parsed.exercises) {
           lines.push(`  - ${e.name} [${e.category}] (${e.sets?.length ?? 0} sets)`);
+        }
+      }
+    }
+  } catch {}
+
+  // Exercises removed/replaced from today's prescribed session (skip list) —
+  // without this the coach keeps recommending exercises the athlete removed,
+  // or doesn't know the whole session was replaced by an uploaded workout.
+  try {
+    const rawSkip = await AsyncStorage.getItem(SKIPPED_EXERCISES_KEY);
+    if (rawSkip) {
+      const parsedSkip = JSON.parse(rawSkip);
+      if (parsedSkip?.date === todayStr && Array.isArray(parsedSkip?.skipped) && parsedSkip.skipped.length) {
+        const names = parsedSkip.skipped
+          .map((s0: any) => (s0 && typeof s0 === 'object' ? s0.name : null))
+          .filter(Boolean);
+        if (names.length) {
+          lines.push(`Exercises REMOVED or REPLACED from today's prescribed session (do not coach these today): ${names.join(', ')}`);
+        } else {
+          lines.push(`The athlete removed or replaced ${parsedSkip.skipped.length} exercise(s) from today's prescribed session.`);
         }
       }
     }
@@ -273,8 +297,6 @@ export default function CoachScreen() {
   const [appliedResults, setAppliedResults] = useState<Record<string, ApplyResult>>({});
   const [applySuccessMsg, setApplySuccessMsg] = useState<string | null>(null);
   const listRef = useRef<FlatList>(null);
-  // Prevent double-firing the seed (e.g. React StrictMode double-effect)
-  const seedFiredRef = useRef(false);
 
   // ── TTS auto-play: track which messages have already been "seen" so we
   // never auto-play history loaded from the server, only freshly-arrived msgs.
@@ -301,20 +323,18 @@ export default function CoachScreen() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages]);
 
-  // ── Seed auto-send on focus (Option B) ────────────────────────────────────
+  // ── Seed prefill on focus ──────────────────────────────────────────────────
+  // "Ask Coach" entry points drop a context-aware prompt in the seed store.
+  // It PRE-FILLS the input so the athlete can edit or discard it — it is never
+  // sent automatically (the conversation always starts with the user).
   useFocusEffect(
     useCallback(() => {
+      // Re-read the profile each time the screen gains focus so a toggle
+      // change in Settings (e.g. auto-play voice) applies without a remount.
+      getProfile().then(setProfile).catch(() => {});
       const seed = consumeCoachSeed();
-      if (seed && !seedFiredRef.current) {
-        seedFiredRef.current = true;
-        // Start fresh so seed doesn't bleed into existing conversation
-        setMessages([]);
-        setConversationId(null);
-        // Small delay to let React flush state before sending
-        setTimeout(() => {
-          seedFiredRef.current = false;
-          sendMessage(seed.seedPrompt, 'system_seed');
-        }, 250);
+      if (seed?.seedPrompt) {
+        setInput(seed.seedPrompt);
       }
     }, [])
   );
@@ -578,6 +598,7 @@ export default function CoachScreen() {
               applied={appliedMessages[item.id] || false}
               applyResult={appliedResults[item.id]}
               autoPlay={autoPlayMessageId === item.id}
+              onAutoPlayed={() => setAutoPlayMessageId(null)}
             />
           )}
           ListFooterComponent={loading ? <LoadingDots /> : null}
@@ -946,6 +967,7 @@ function MessageBubble({
   applied,
   applyResult,
   autoPlay,
+  onAutoPlayed,
 }: {
   message: Message;
   onApply: () => void;
@@ -953,6 +975,7 @@ function MessageBubble({
   applied: boolean;
   applyResult?: ApplyResult;
   autoPlay?: boolean;
+  onAutoPlayed?: () => void;
 }) {
   const isUser  = message.role === 'user';
   const timeStr = formatTime(message.timestamp);
@@ -993,7 +1016,7 @@ function MessageBubble({
             <MaterialCommunityIcons name="brain" size={13} color={COLORS.accent} />
           </View>
           <Text style={mb.coachLabel}>Coach</Text>
-          <SpeakerButton text={message.content} autoPlay={autoPlay ?? false} />
+          <SpeakerButton text={message.content} autoPlay={autoPlay ?? false} onAutoPlayed={onAutoPlayed} />
         </View>
 
         {/* Rendered markdown — NO sources footer */}
