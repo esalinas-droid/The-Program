@@ -380,7 +380,14 @@ export const programApi = {
    */
   saveAddedExercises: (exercises: any[], date?: string) =>
     api('/session/added-exercises', { method: 'POST', body: JSON.stringify({ exercises, date }) }),
-  getAddedExercises: (date?: string): Promise<{ date: string; exercises: any[] }> =>
+  /**
+   * Mirror of the today-only skip list (prescribed exercises removed/replaced
+   * for one day). Same record as added exercises; the server only overwrites
+   * the half that is sent.
+   */
+  saveSkippedExercises: (skipped: any[], date?: string) =>
+    api('/session/added-exercises', { method: 'POST', body: JSON.stringify({ skipped, date }) }),
+  getAddedExercises: (date?: string): Promise<{ date: string; exercises: any[]; skipped?: any[] }> =>
     api(`/session/added-exercises${date ? `?date=${encodeURIComponent(date)}` : ''}`),
 
   // Pain

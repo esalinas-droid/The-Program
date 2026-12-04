@@ -2,8 +2,9 @@ import React, { useState, useCallback, useRef, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView,
   ActivityIndicator, Animated, Pressable, Modal, TextInput, KeyboardAvoidingView, Platform,
-  RefreshControl, Alert, Linking,
+  RefreshControl, Alert, Linking, AppState,
 } from 'react-native';
+import * as Notifications from 'expo-notifications';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { captureRef } from 'react-native-view-shot';
 import * as Sharing from 'expo-sharing';
@@ -29,6 +30,33 @@ import { ProgramSession, TodaySessionResponse } from '../../src/types';
 import ExercisePicker, { PickedExercise } from '../../src/components/ExercisePicker';
 import AskCoachButton from '../../src/components/AskCoachButton';
 import HowToModal from '../../src/components/HowToModal';
+
+// ── Skip-list matcher ─────────────────────────────────────────────────────────
+// The today-only skip list ('today_skipped_exercises') stores entries written
+// at different times by different paths: legacy bare-id strings, and
+// { sessionExerciseId, name } objects. Ids drift when the session is rebuilt
+// (fresh sessionExerciseIds from the server, api-ex-N index fallbacks, local-*
+// offline template ids) — which used to resurrect a replaced session after a
+// reload. Matching falls back to the exercise NAME for prescribed rows; rows
+// the athlete added (added-ex-*) are never name-matched, so an uploaded
+// exercise that shares a name with a replaced programmed one survives.
+function buildSkipMatcher(skipped: any[]): (e: any) => boolean {
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  for (const s0 of skipped || []) {
+    if (!s0) continue;
+    if (typeof s0 === 'string') { ids.add(s0); continue; }
+    if (s0.sessionExerciseId) ids.add(String(s0.sessionExerciseId));
+    if (s0.name) names.add(String(s0.name).trim().toLowerCase());
+  }
+  return (e: any) => {
+    if (!e) return false;
+    const id = String(e.id ?? '');
+    if (ids.has(id)) return true;
+    if (id.startsWith('added-ex-')) return false;
+    return names.has(String(e.name ?? '').trim().toLowerCase());
+  };
+}
 
 // ── Additional palette ────────────────────────────────────────────────────────
 const TEAL = '#4DCEA6';
@@ -3108,8 +3136,19 @@ export default function TodayScreen() {
   useEffect(() => { timerHasSidesRef.current = timerHasSides; }, [timerHasSides]);
   useEffect(() => { timerTargetRef.current = timerTarget; },    [timerTarget]);
   useEffect(() => { timerIsCountUpRef.current = timerIsCountUp; }, [timerIsCountUp]);
+  const timerSecondsRef = useRef(0);
+  const timerRunningRef = useRef(false);
+  useEffect(() => { timerSecondsRef.current = timerSeconds; },  [timerSeconds]);
+  useEffect(() => { timerRunningRef.current = timerRunning; },  [timerRunning]);
   const [timerExerciseName, setTimerExerciseName] = useState('');
+  const timerExerciseNameRef = useRef('');
+  useEffect(() => { timerExerciseNameRef.current = timerExerciseName; }, [timerExerciseName]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Wall-clock anchor for the tick effect — lets the timer catch up after the
+  // JS thread was suspended in the background (intervals don't fire there).
+  const timerLastTickRef = useRef(0);
+  // Scheduled "rest complete" local notification (set while backgrounded)
+  const restNotifIdRef = useRef<string | null>(null);
 
   // Rest period selector state
   const [exerciseRestDurations, setExerciseRestDurations] = useState<Record<string, number>>({});
@@ -3215,6 +3254,40 @@ export default function TodayScreen() {
         ).catch(() => {});
       }
       return exs;
+    } catch {
+      return [];   // offline — the empty local answer stands
+    }
+  }, []);
+
+  /**
+   * Today's skip list (prescribed exercises removed or replaced for today),
+   * local first with a server fallback — the same durability contract as
+   * added exercises, and the other half of the same server record. Without
+   * the server copy, anything that cleared local storage (reinstall, second
+   * device, sign-out) restored the uploaded workout but not the removal,
+   * leaving BOTH the programmed and the uploaded session on Today.
+   */
+  const loadSkippedForToday = useCallback(async (todayStr: string): Promise<any[]> => {
+    try {
+      const raw = await AsyncStorage.getItem(SKIPPED_EXERCISES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.date === todayStr && Array.isArray(parsed?.skipped) && parsed.skipped.length > 0) {
+          return parsed.skipped;
+        }
+      }
+    } catch { /* fall through to the server */ }
+
+    try {
+      const remote = await programApi.getAddedExercises(todayStr);
+      const sk = Array.isArray(remote?.skipped) ? remote.skipped : [];
+      if (sk.length > 0) {
+        AsyncStorage.setItem(
+          SKIPPED_EXERCISES_KEY,
+          JSON.stringify({ date: todayStr, skipped: sk }),
+        ).catch(() => {});
+      }
+      return sk;
     } catch {
       return [];   // offline — the empty local answer stands
     }
@@ -3930,18 +4003,13 @@ export default function TodayScreen() {
 
         // ── Re-sync today-only prescribed skip list ────────────────────────────
         try {
-          const savedSkipped = await AsyncStorage.getItem(SKIPPED_EXERCISES_KEY);
-          if (savedSkipped) {
-            const parsedSk = JSON.parse(savedSkipped);
-            if (parsedSk?.date === todayStr && Array.isArray(parsedSk?.skipped) && parsedSk.skipped.length > 0) {
-              const skipIds = new Set(parsedSk.skipped.map((s: any) => s?.sessionExerciseId).filter(Boolean));
-              if (skipIds.size > 0) {
-                setExercises(prev => {
-                  const next = prev.filter((e: any) => !skipIds.has(e.id));
-                  return next.length !== prev.length ? next : prev;
-                });
-              }
-            }
+          const skippedEntries = await loadSkippedForToday(todayStr);
+          if (skippedEntries.length > 0) {
+            const isSkipped = buildSkipMatcher(skippedEntries);
+            setExercises(prev => {
+              const next = prev.filter((e: any) => !isSkipped(e));
+              return next.length !== prev.length ? next : prev;
+            });
           }
         } catch (err) { console.warn('[Today] Re-sync skip list failed:', err); }
 
@@ -4231,23 +4299,16 @@ export default function TodayScreen() {
           }
           addedExercisesRestored.current = true;  // restore ran → persist may now prune
 
-          // ── Apply today-only skip list (coach REMOVE / SWAP remove-half) ────
-          // Filters out prescribed exercises the coach has removed for today.
-          // Plan-side data is never touched; the list clears itself at day roll.
+          // ── Apply today-only skip list (coach REMOVE / replace-with-upload) ──
+          // Filters out prescribed exercises removed for today. Plan-side data
+          // is never touched; the list clears itself at day roll.
           try {
-            const savedSkipped = await AsyncStorage.getItem(SKIPPED_EXERCISES_KEY);
-            if (savedSkipped) {
-              const parsedSk = JSON.parse(savedSkipped);
-              if (parsedSk?.date === todayStr && Array.isArray(parsedSk?.skipped) && parsedSk.skipped.length > 0) {
-                const skipIds = new Set(
-                  parsedSk.skipped.map((s: any) => s?.sessionExerciseId).filter(Boolean)
-                );
-                if (skipIds.size > 0) {
-                  const before = exsWithAdded.length;
-                  exsWithAdded = exsWithAdded.filter((e: any) => !skipIds.has(e.id));
-                  console.log('[Today] Full-rebuild: skipped', before - exsWithAdded.length, 'coach-removed exercise(s) for today');
-                }
-              }
+            const skippedEntries = await loadSkippedForToday(todayStr);
+            if (skippedEntries.length > 0) {
+              const isSkipped = buildSkipMatcher(skippedEntries);
+              const before = exsWithAdded.length;
+              exsWithAdded = exsWithAdded.filter((e: any) => !isSkipped(e));
+              console.log('[Today] Full-rebuild: skipped', before - exsWithAdded.length, 'removed exercise(s) for today');
             }
           } catch (err) {
             console.warn('[Today] Failed to apply skip list:', err);
@@ -4351,18 +4412,25 @@ export default function TodayScreen() {
 
       // ── Path-independent restore of added exercises ──────────────────────────
       // The inline restore above only runs when the plan API returns exercises.
-      // If getTodaySession 404s (e.g. free-training day) apiExs is empty and the
-      // hardcoded fallback session renders — but stored added exercises must STILL
-      // be re-hydrated on cold start. Merge them into whatever base list exists.
+      // If getTodaySession 404s (e.g. free-training day) or fails (offline),
+      // apiExs is empty and the fallback/template session renders — but stored
+      // added exercises must STILL be re-hydrated on cold start, and the skip
+      // list must STILL be applied. Without the skip here, an API failure left
+      // the programmed template on screen and then appended the uploaded
+      // workout on top of it — the "both sessions after reload" bug.
       try {
         const storedAdded = await loadAddedExercisesForToday(todayStr);
-        if (storedAdded.length > 0) {
+        const skippedEntries = await loadSkippedForToday(todayStr);
+        if (storedAdded.length > 0 || skippedEntries.length > 0) {
+          const isSkipped = buildSkipMatcher(skippedEntries);
           setExercises(prev => {
             const ids = new Set(prev.map((e: any) => e.id));
             const missing = storedAdded.filter((e: any) => !ids.has(e.id));
-            if (!missing.length) return prev;
-            console.log('[Today] Path-independent: restored', missing.length, 'added exercises');
-            return [...prev, ...missing];
+            const merged = missing.length ? [...prev, ...missing] : prev;
+            const filtered = skippedEntries.length ? merged.filter((e: any) => !isSkipped(e)) : merged;
+            if (!missing.length && filtered.length === prev.length) return prev;
+            console.log('[Today] Path-independent: restored', missing.length, 'added,', merged.length - filtered.length, 'skipped');
+            return filtered;
           });
         }
       } catch (err) { console.warn('[Today] Path-independent added-exercise restore failed:', err); }
@@ -4637,20 +4705,82 @@ export default function TodayScreen() {
   }, []);
 
   // ── Rest timer: COUNT-DOWN (supports count-up for Stopwatch / For Time) ──────
+  // Timestamp-based: each tick applies the WALL-CLOCK time elapsed since the
+  // last tick instead of assuming exactly 1s. While the app is backgrounded or
+  // the phone is locked, JS intervals don't fire — on return the first tick
+  // sees the full gap and catches the timer up, so rest keeps real time.
   useEffect(() => {
     if (timerRunning) {
+      timerLastTickRef.current = Date.now();
       timerRef.current = setInterval(() => {
+        const now = Date.now();
+        const elapsedMs = now - timerLastTickRef.current;
+        const whole = Math.floor(elapsedMs / 1000);
+        if (whole <= 0) return;                       // < 1s since last applied tick
+        timerLastTickRef.current += whole * 1000;     // keep the sub-second remainder
         if (timerIsCountUpRef.current) {
-          setTimerSeconds(s => s + 1);
+          setTimerSeconds(s => s + whole);
         } else {
-          setTimerSeconds(s => Math.max(0, s - 1));
+          setTimerSeconds(s => Math.max(0, s - whole));
         }
-      }, 1000);
+      }, 250);
     } else {
       if (timerRef.current) clearInterval(timerRef.current);
     }
     return () => { if (timerRef.current) clearInterval(timerRef.current); };
   }, [timerRunning]);
+
+  // ── Rest-complete notification while backgrounded ───────────────────────────
+  // When the app leaves the foreground with a rest countdown running, schedule
+  // a local notification for the moment rest ends (the in-app beep can't fire
+  // while JS is suspended). Cancelled on return to foreground — in-app the
+  // existing beep/haptic handles it, so there's never a double alert.
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const cancelRestNotif = () => {
+      const id = restNotifIdRef.current;
+      if (id) {
+        restNotifIdRef.current = null;
+        Notifications.cancelScheduledNotificationAsync(id).catch(() => {});
+      }
+    };
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        cancelRestNotif();
+        return;
+      }
+      // background / inactive
+      const isRestCountdown =
+        timerRunningRef.current && !timerIsCountUpRef.current && timerModeRef.current === 'rest';
+      const secsLeft = timerSecondsRef.current;
+      if (!isRestCountdown || secsLeft <= 0 || restNotifIdRef.current) return;
+      (async () => {
+        try {
+          // Never prompt for permission here (the app is mid-background) —
+          // only use it if the user already granted notifications.
+          const perm = await Notifications.getPermissionsAsync();
+          if (!perm.granted) return;
+          const exName = timerExerciseNameRef.current;
+          const id = await Notifications.scheduleNotificationAsync({
+            content: {
+              title: 'Rest complete',
+              body: exName ? `Back to work — next set of ${exName}.` : 'Back to work — next set.',
+              sound: true,
+            },
+            trigger: {
+              type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+              seconds: Math.max(1, secsLeft),
+            },
+          });
+          restNotifIdRef.current = id;
+        } catch {}
+      })();
+    });
+    return () => {
+      sub.remove();
+      cancelRestNotif();
+    };
+  }, []);
 
   // ── Timer zero-crossing: mode transitions ────────────────────────────────────
   useEffect(() => {
@@ -4744,6 +4874,11 @@ export default function TodayScreen() {
       setSessionFinished(false);
       clearFinishedToday();
     }
+
+    // A new log supersedes any advance still waiting on an unanswered effort
+    // prompt — without this a stale pendingAdvance from an earlier set fires
+    // on the next prompt answer and expands/collapses the wrong cards.
+    pendingAdvance.current = null;
 
     // Determine rest duration: user selection > session-sticky default > category default
     const exForSet = exercises.find(e => e.sets.some(s => s.id === setId));
@@ -4976,9 +5111,12 @@ export default function TodayScreen() {
     if (pendingEffortTimer.current) clearTimeout(pendingEffortTimer.current);
     setPendingEffort(null);
 
-    // B1 fix: execute deferred auto-advance now that the prompt is answered/skipped
+    // B1 fix: execute deferred auto-advance now that the prompt is answered/skipped.
+    // Advance the cards ONLY — the rest timer already started when the set was
+    // logged, and answering/skipping the prompt must never restart it (the
+    // athlete may answer seconds or minutes into their rest).
     if (pendingAdvance.current) {
-      const { currentExId, nextEx: pa_nextEx, nextRestDur: pa_nextRest } = pendingAdvance.current;
+      const { currentExId, nextEx: pa_nextEx } = pendingAdvance.current;
       pendingAdvance.current = null;
       setTimeout(() => {
         setExpanded(prev => {
@@ -4987,11 +5125,6 @@ export default function TodayScreen() {
           next.add(pa_nextEx.id);
           return next;
         });
-        setTimerSeconds(pa_nextRest);
-        setTimerTarget(pa_nextRest);
-        setTimerExerciseName(pa_nextEx.name);
-        setTimerExerciseId(pa_nextEx.id);
-        setTimerRunning(true);
       }, 300); // brief delay so dismissal animation plays first
     }
 
@@ -5203,10 +5336,20 @@ export default function TodayScreen() {
     .toLowerCase().includes('speed');
 
   const handleKebabCategory = async (backendCategory: string) => {
-    if (!kebabMenuExId || !planId || !sessionId) return;
+    if (!kebabMenuExId) return;
+    // Added/uploaded exercises (added-ex-*) don't exist in the plan document —
+    // the plan endpoint can't move them, and the old unconditional call made
+    // "change category" silently do nothing for scanned/uploaded exercises.
+    // Their category lives in the added-exercise record: updating state here
+    // is enough, the existing debounced persist mirrors it to storage and the
+    // server.
+    const isAddedRow = kebabMenuExId.startsWith('added-ex-');
+    if (!isAddedRow && (!planId || !sessionId)) return;
     setKebabSaving(true);
     try {
-      await exerciseApi.updateCategory(planId, sessionId, kebabMenuExId, backendCategory);
+      if (!isAddedRow) {
+        await exerciseApi.updateCategory(planId, sessionId, kebabMenuExId, backendCategory);
+      }
       // Map backend category → frontend display category
       const frontendCat =
         backendCategory === 'warmup'       ? 'warmup' :
@@ -5408,7 +5551,14 @@ export default function TodayScreen() {
   const scannedToExercises = (parsed: any[]): Exercise[] =>
     parsed.map((px: any, i: number) => {
       const pType: string = px.prescriptionType || px.prescription_type || 'weighted';
-      const cat: ExCategory = 'supplemental';
+      // Honour the category the vision parser read off the photo when there is
+      // one; 'supplemental' only as the fallback. The athlete can change it
+      // later from the card's ⋮ menu.
+      const scanCatMap: Record<string, ExCategory> = {
+        warmup: 'warmup', main: 'primary', supplemental: 'supplemental',
+        accessory: 'accessory', cooldown: 'cooldown', prehab: 'prehab', gpp: 'gpp',
+      };
+      const cat: ExCategory = scanCatMap[String(px.category || '').toLowerCase()] ?? 'supplemental';
       let fields: FieldSpec[];
       if (pType === 'timed')          fields = [{ type: 'time' }];
       else if (pType === 'distance')  fields = [{ type: 'distance' }];
@@ -5441,11 +5591,13 @@ export default function TodayScreen() {
     if (mode === 'replace') {
       // Push every currently-shown programmed exercise onto the today-only skip
       // list so the scanned session stands alone. Plan data is untouched.
+      // Entries carry the NAME too — ids drift across session rebuilds, and
+      // the name is what keeps the replacement durable (see buildSkipMatcher).
       try {
         const todayStr = getLocalDateString();
         const programmedIds = exercises
           .filter((e: any) => !String(e.id).startsWith('added-ex-'))
-          .map((e: any) => ({ sessionExerciseId: e.id }));
+          .map((e: any) => ({ sessionExerciseId: e.id, name: e.name }));
         const raw = await AsyncStorage.getItem(SKIPPED_EXERCISES_KEY);
         const prev = raw ? JSON.parse(raw) : null;
         const existing = prev?.date === todayStr && Array.isArray(prev?.skipped) ? prev.skipped : [];
@@ -5453,6 +5605,11 @@ export default function TodayScreen() {
           (s: any, i: number, arr: any[]) => arr.findIndex(x => x.sessionExerciseId === s.sessionExerciseId) === i,
         );
         await AsyncStorage.setItem(SKIPPED_EXERCISES_KEY, JSON.stringify({ date: todayStr, skipped: merged }));
+        // Mirror to the server so a reinstall / second device that restores the
+        // uploaded exercises also restores the removal — previously only the
+        // added half survived, which brought BOTH workouts back.
+        programApi.saveSkippedExercises(merged, todayStr)
+          .catch((err: any) => console.warn('[Today] Skip-list server mirror failed:', err));
       } catch (err) {
         console.warn('[Today] Failed to write skip list for scanned replace:', err);
       }
