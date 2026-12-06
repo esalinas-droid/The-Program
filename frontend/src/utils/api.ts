@@ -361,14 +361,14 @@ export const programApi = {
     api('/session/adjust-exercise', { method: 'POST', body: JSON.stringify({ exerciseId, exerciseName, reason }) }),
   applyAdjustment: (sessionId: string, oldExercise: string, newExercise: string, reason: string) =>
     api('/session/apply-adjustment', { method: 'POST', body: JSON.stringify({ sessionId, oldExercise, newExercise, reason }) }),
-  finishSession: (sessionId: string, date?: string): Promise<PostWorkoutReviewData> =>
-    api('/session/finish', { method: 'POST', body: JSON.stringify({ sessionId, date }) }),
+  finishSession: (sessionId: string, date?: string, durationSeconds?: number): Promise<PostWorkoutReviewData> =>
+    api('/session/finish', { method: 'POST', body: JSON.stringify({ sessionId, date, ...(durationSeconds !== undefined && { durationSeconds }) }) }),
   /**
    * Whether the athlete already finished training on a date. Server-side so the
    * answer follows them to another device and survives a reinstall — the local
    * 'today_finished_date' flag only ever knew about one phone.
    */
-  getSessionFinished: (date?: string): Promise<{ date: string; finished: boolean; sessionId: string }> =>
+  getSessionFinished: (date?: string): Promise<{ date: string; finished: boolean; sessionId: string; durationSeconds?: number }> =>
     api(`/session/finished${date ? `?date=${encodeURIComponent(date)}` : ''}`),
   /** Reopen a day the athlete had marked finished — they logged another set. */
   unfinishSession: (date?: string) =>

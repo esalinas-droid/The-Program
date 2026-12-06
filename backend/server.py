@@ -1411,25 +1411,35 @@ async def finish_session(body: dict, userId: str = Depends(get_current_user)):
     """
     session_id = body.get("sessionId", "")
     finish_date = body.get("date") or datetime.now().strftime("%Y-%m-%d")
+    # Whole-workout stopwatch (client-measured, wall-clock). Clamped to 24h so a
+    # bad client timestamp can never write an absurd duration.
     try:
+        duration_s = int(body.get("durationSeconds"))
+        duration_s = max(0, min(duration_s, 24 * 3600))
+    except (TypeError, ValueError):
+        duration_s = None
+    try:
+        finish_fields = {
+            "userId":     userId,
+            "date":       finish_date,
+            "sessionId":  session_id,
+            "finishedAt": datetime.now(timezone.utc).isoformat(),
+        }
+        if duration_s is not None:
+            finish_fields["durationSeconds"] = duration_s
         await db.session_finishes.update_one(
             {"userId": userId, "date": finish_date},
-            {"$set": {
-                "userId":     userId,
-                "date":       finish_date,
-                "sessionId":  session_id,
-                "finishedAt": datetime.now(timezone.utc).isoformat(),
-            }},
+            {"$set": finish_fields},
             upsert=True,
         )
-        logger.info(f"[FinishSession] {userId} finished {finish_date} (session {session_id or 'n/a'})")
+        logger.info(f"[FinishSession] {userId} finished {finish_date} (session {session_id or 'n/a'}, duration {duration_s if duration_s is not None else 'n/a'}s)")
     except Exception as e:
         logger.warning(f"[FinishSession] Could not record finish marker: {e}")
     return {
         "sessionId": session_id,
         "completedSets": 0,
         "totalSets": 0,
-        "duration": 0,
+        "duration": duration_s or 0,
         "wins": ["Session logged successfully"],
         "flags": [],
         "coachNote": "Great work — sets saved to your log.",
@@ -1450,6 +1460,7 @@ async def get_session_finished(date: str = None, userId: str = Depends(get_curre
         "date":      day,
         "finished":  bool(doc),
         "sessionId": (doc or {}).get("sessionId", ""),
+        "durationSeconds": (doc or {}).get("durationSeconds", 0),
     }
 
 

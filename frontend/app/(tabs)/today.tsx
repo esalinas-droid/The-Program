@@ -757,6 +757,17 @@ function formatTime(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+// Whole-workout elapsed display — grows into h:mm:ss past the hour, where the
+// rest timer's mm:ss would read as a (very long) set of minutes.
+function formatElapsed(seconds: number): string {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${m}:${String(s).padStart(2, '0')}`;
+}
+
 // ── ReadinessModal ────────────────────────────────────────────────────────────
 interface ReadinessModalProps {
   visible: boolean;
@@ -1401,7 +1412,7 @@ const crm = StyleSheet.create({
 // ── RestTimerBar ──────────────────────────────────────────────────────────────
 function RestTimerBar({
   running, seconds, targetSeconds, exerciseName, onToggle, onSkip, onAdjust, onOpenPicker,
-  timerMode, timerPhase, timerRound, timerSide,
+  timerMode, timerPhase, timerRound, timerSide, workoutElapsed,
 }: {
   running: boolean;
   seconds: number;
@@ -1415,6 +1426,7 @@ function RestTimerBar({
   timerPhase?: 'work' | 'rest';
   timerRound?: number;
   timerSide?: 'left' | 'right' | null;
+  workoutElapsed?: string | null; // whole-workout stopwatch — independent of the rest countdown
 }) {
   const isIdle   = targetSeconds === 0 && !running;
   const isDone   = !running && targetSeconds > 0 && seconds === 0 && timerMode !== 'stopwatch' && timerMode !== 'for_time';
@@ -1466,6 +1478,9 @@ function RestTimerBar({
             color={timeColor}
           />
           <View style={rt.textStack}>
+            {workoutElapsed ? (
+              <Text style={rt.workoutElapsed} numberOfLines={1}>WORKOUT  {workoutElapsed}</Text>
+            ) : null}
             {contextLine && !isIdle ? (
               <Text style={rt.exerciseName} numberOfLines={1}>{contextLine}</Text>
             ) : null}
@@ -1526,6 +1541,7 @@ const rt = StyleSheet.create({
   left:         { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, flex: 1 },
   textStack:    { flex: 1 },
   exerciseName: { fontSize: FONTS.sizes.xs, color: COLORS.text.secondary, fontWeight: FONTS.weights.semibold, marginBottom: 1 },
+  workoutElapsed: { fontSize: FONTS.sizes.xs, color: COLORS.accent, fontWeight: FONTS.weights.heavy, letterSpacing: 1.5, marginBottom: 2, fontVariant: ['tabular-nums'] as any },
   timeRow:      { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs },
   label:        { fontSize: FONTS.sizes.xs, fontWeight: FONTS.weights.heavy, color: COLORS.text.muted, letterSpacing: 2 },
   time:         { fontSize: FONTS.sizes.xxl, fontWeight: FONTS.weights.heavy, fontVariant: ['tabular-nums'] as any, letterSpacing: -0.5 },
@@ -3150,6 +3166,18 @@ export default function TodayScreen() {
   // Scheduled "rest complete" local notification (set while backgrounded)
   const restNotifIdRef = useRef<string | null>(null);
 
+  // ── Whole-workout stopwatch (separate from the rest timer) ────────────────
+  // Timestamp-anchored: elapsed is always "now − startedAt", never a ticking
+  // counter, so it survives backgrounding, the lock screen, and even the OS
+  // killing the app (the anchor is restored from AsyncStorage on mount).
+  // Auto-starts on the first logged set of the day; the duration is written to
+  // the server with the day's finish marker.
+  const [workoutStartedAt,   setWorkoutStartedAt]   = useState<number | null>(null);
+  const [workoutElapsedSecs, setWorkoutElapsedSecs] = useState(0);
+  const workoutStartedAtRef = useRef<number | null>(null);
+  useEffect(() => { workoutStartedAtRef.current = workoutStartedAt; }, [workoutStartedAt]);
+  const workoutLastLogAtRef = useRef(0);
+
   // Rest period selector state
   const [exerciseRestDurations, setExerciseRestDurations] = useState<Record<string, number>>({});
   // Session-sticky rest default: the last rest the user set anywhere carries to
@@ -3198,6 +3226,7 @@ export default function TodayScreen() {
   const SWAPS_KEY             = 'today_swaps'; // today-only exercise swaps ({date, data} envelope)
   const TODAY_INVALIDATE_KEY  = 'today_pending_invalidation'; // set by coach → force re-load on next focus
   const SUGGESTIONS_DISMISSED_KEY = 'today_suggestions_dismissed'; // {date, names[]} — "Not now" lasts the day
+  const WORKOUT_TIMER_KEY = 'today_workout_timer'; // {date, startedAt, lastLogAt} — whole-workout stopwatch anchor
 
   /**
    * Record "finished training today", locally and on the server.
@@ -3207,10 +3236,10 @@ export default function TodayScreen() {
    * server call is what makes the answer survive a reinstall and show up on a
    * second device — the local key only ever knew about one phone.
    */
-  const markFinishedToday = useCallback((sessionIdForToday: string = '') => {
+  const markFinishedToday = useCallback((sessionIdForToday: string = '', durationSeconds?: number) => {
     const day = getLocalDateString();
     AsyncStorage.setItem(FINISHED_DATE_KEY, day).catch(() => {});
-    programApi.finishSession(sessionIdForToday, day)
+    programApi.finishSession(sessionIdForToday, day, durationSeconds)
       .catch(err => console.warn('[Today] Could not record finish on the server:', err));
   }, []);
 
@@ -3220,6 +3249,70 @@ export default function TodayScreen() {
     programApi.unfinishSession(getLocalDateString())
       .catch(err => console.warn('[Today] Could not reopen the day on the server:', err));
   }, []);
+
+  /**
+   * Whole-workout stopwatch bookkeeping, called on every logged set (both
+   * modes). First set of the day anchors startedAt; every set refreshes
+   * lastLogAt, which is what caps the duration when someone forgets to tap
+   * FINISH and comes back hours later.
+   */
+  const noteWorkoutActivity = useCallback(() => {
+    const now = Date.now();
+    workoutLastLogAtRef.current = now;
+    if (workoutStartedAtRef.current == null) {
+      workoutStartedAtRef.current = now;
+      setWorkoutStartedAt(now);
+    }
+    AsyncStorage.setItem(WORKOUT_TIMER_KEY, JSON.stringify({
+      date: getLocalDateString(),
+      startedAt: workoutStartedAtRef.current,
+      lastLogAt: now,
+    })).catch(() => {});
+  }, []);
+
+  /**
+   * Duration to record at finish. If the last set was logged more than 30
+   * minutes ago, the workout is credited only up to that set — leaving the
+   * app open overnight must never produce a 9-hour session on record.
+   */
+  const computeWorkoutDuration = useCallback((): number | undefined => {
+    const start = workoutStartedAtRef.current;
+    if (start == null) return undefined;
+    const now = Date.now();
+    const lastLog = workoutLastLogAtRef.current || now;
+    const IDLE_CAP_MS = 30 * 60 * 1000;
+    const end = now - lastLog > IDLE_CAP_MS ? lastLog : now;
+    return Math.max(0, Math.round((end - start) / 1000));
+  }, []);
+
+  // Restore today's stopwatch anchor after a relaunch; a stale (yesterday's)
+  // anchor is discarded so day two never inherits day one's start time.
+  useEffect(() => {
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(WORKOUT_TIMER_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed?.date === getLocalDateString() && typeof parsed.startedAt === 'number') {
+          workoutStartedAtRef.current = parsed.startedAt;
+          workoutLastLogAtRef.current = typeof parsed.lastLogAt === 'number' ? parsed.lastLogAt : parsed.startedAt;
+          setWorkoutStartedAt(parsed.startedAt);
+        } else {
+          AsyncStorage.removeItem(WORKOUT_TIMER_KEY).catch(() => {});
+        }
+      } catch { /* anchor is a convenience — never block load on it */ }
+    })();
+  }, []);
+
+  // Drive the on-screen elapsed chip. Pauses while the day is finished (the
+  // anchor stays, so logging another set resumes from true elapsed time).
+  useEffect(() => {
+    if (workoutStartedAt == null || sessionFinished) return;
+    const tick = () => setWorkoutElapsedSecs(Math.max(0, Math.floor((Date.now() - workoutStartedAt) / 1000)));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [workoutStartedAt, sessionFinished]);
 
   /**
    * Today's hand-added exercises, local first and falling back to the server.
@@ -4874,6 +4967,7 @@ export default function TodayScreen() {
   const handleLog = async (setId: string, exerciseName: string, set: ExSet) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setLoggedSets(prev => new Set([...prev, setId]));
+    noteWorkoutActivity(); // whole-workout stopwatch: first set anchors it, every set refreshes lastLogAt
 
     // If user logs more sets after finishing, allow them to re-finish
     if (sessionFinished) {
@@ -5873,6 +5967,7 @@ export default function TodayScreen() {
     let badgeData = null;
     try { badgeData = await badgesApi.get(); } catch {}
 
+    const trackerWorkoutDuration = computeWorkoutDuration();
     setSessionStats({
       sessionType: 'Tracker Session',
       sets: setCount,
@@ -5880,10 +5975,11 @@ export default function TodayScreen() {
       rpe: avgRPE,
       streak: streakData,
       badges: badgeData,
+      durationSeconds: trackerWorkoutDuration,
     });
     setShowSessionComplete(true);
     setSessionFinished(true);
-    markFinishedToday();
+    markFinishedToday('', trackerWorkoutDuration);
   };
 
   const handleFinish = async () => {
@@ -5924,6 +6020,7 @@ export default function TodayScreen() {
     let badgeData = null;
     try { badgeData = await badgesApi.get(); } catch {}
 
+    const workoutDuration = computeWorkoutDuration();
     setSessionStats({
       sessionType: finalSessionType,
       sets: finalLoggedCount,
@@ -5931,10 +6028,11 @@ export default function TodayScreen() {
       rpe: avgRPE,
       streak: streakData,
       badges: badgeData,
+      durationSeconds: workoutDuration,
     });
     setShowSessionComplete(true);
     setSessionFinished(true); // hide FINISH SESSION button after completion
-    markFinishedToday(sessionId);
+    markFinishedToday(sessionId, workoutDuration);
 
     // ── Step 6: Do NOT reset load flags ─────────────────────────────────────────
     // CRITICAL: Resetting initialLoadDone = false here causes any subsequent
@@ -6094,6 +6192,7 @@ export default function TodayScreen() {
   const handleTrackerLog = async (setId: string, exerciseName: string, _set: ExSet) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setLoggedSets(prev => new Set([...prev, setId]));
+    noteWorkoutActivity(); // whole-workout stopwatch: first set anchors it, every set refreshes lastLogAt
 
     const currentVals = setValuesRef.current[setId] ?? setValues[setId];
     const exForSet    = trackerExercises.find(e => e.sets.some(s => s.id === setId));
@@ -6592,6 +6691,7 @@ export default function TodayScreen() {
       timerPhase={timerPhase}
       timerRound={timerRound}
       timerSide={timerSide}
+      workoutElapsed={workoutStartedAt != null && !sessionFinished ? formatElapsed(workoutElapsedSecs) : null}
     />
   );
 
@@ -6612,6 +6712,9 @@ export default function TodayScreen() {
                 { label: 'SETS',   value: String(sessionStats.sets) },
                 { label: 'VOLUME', value: sessionStats.volume > 0 ? `${(sessionStats.volume/1000).toFixed(1)}k` : '0' },
                 { label: 'RPE',    value: sessionStats.rpe > 0 ? sessionStats.rpe.toFixed(1) : '—' },
+                ...(sessionStats.durationSeconds > 0
+                  ? [{ label: 'TIME', value: formatElapsed(sessionStats.durationSeconds) }]
+                  : []),
               ].map(({ label, value }) => (
                 <View key={label} style={{ alignItems: 'center' }}>
                   <Text style={{ fontSize: 22, fontWeight: '700', color: '#E8E8E6' }}>{value}</Text>
