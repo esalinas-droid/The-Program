@@ -177,7 +177,11 @@ async def _claude_parse(image_bytes: bytes, model: str) -> Dict:
         user_text=_TRANSCRIBE_MSG,
         image_base64=b64,
         image_media_type=_image_media_type(image_bytes),
-        max_tokens=2000,
+        # The JSON spells out EVERY set as its own object, so a dense log can
+        # easily exceed 2000 output tokens. 2000 truncated real workouts
+        # mid-JSON → json.loads failure → bogus "temporarily unavailable".
+        max_tokens=8000,
+        fail_on_truncation=True,
     )
 
     # Strip markdown fences if Claude wraps the JSON
@@ -314,7 +318,11 @@ async def _claude_parse_text(text: str, model: str) -> Dict:
     response_text: str = await claude_complete(
         system=_TEXT_SYSTEM_PROMPT,
         user_text=_TEXT_TRANSCRIBE_MSG_PREFIX + text,
-        max_tokens=2000,
+        # Input cap is 4000 chars but every set becomes its own JSON object:
+        # ~20 exercises × 6 sets truncated at 2000 output tokens, breaking
+        # json.loads and surfacing as "temporarily unavailable" on every retry.
+        max_tokens=8000,
+        fail_on_truncation=True,
     )
 
     # Strip markdown fences if Claude wraps the JSON

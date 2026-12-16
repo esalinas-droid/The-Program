@@ -20,7 +20,11 @@ from services.training_analytics import (
 from services import image_credits as _image_credits
 from services import supabase_storage as _supabase_storage
 from services import vision_parser as _vision_parser
-from services.claude_client import claude_complete as _claude_complete, FRIENDLY_LLM_ERROR as _FRIENDLY_LLM_ERROR
+from services.claude_client import (
+    claude_complete as _claude_complete,
+    friendly_llm_error as _friendly_llm_error,
+)
+from services import claude_client as _claude_client
 from user_collections import USER_COLLECTIONS
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, File, Query, UploadFile as FAUploadFile
 from fastapi.responses import StreamingResponse
@@ -78,6 +82,10 @@ async def health_check():
     return {
         "status":             "ok",
         "commit":             commit,
+        # Boolean only — never the key itself. False here means EVERY AI
+        # feature (parse, coach, insights, extraction) fails on every call.
+        "ai_key_configured":  _claude_client.is_configured(),
+        "claude_model":       _claude_client.get_model(),
         "parse_capabilities": check_parse_capabilities(),
     }
 
@@ -2880,7 +2888,7 @@ async def parse_session_image(
             "credit_used": False,
             "balance_after": balance,
             "granted_this_call": granted,
-            "error": _FRIENDLY_LLM_ERROR,
+            "error": _friendly_llm_error(e),
         }
 
     if not exercises:
@@ -2972,7 +2980,7 @@ async def parse_session_text(
             "session_date":  None,
             "confidence":    "low",
             "exercises":     [],
-            "error":         _FRIENDLY_LLM_ERROR,
+            "error":         _friendly_llm_error(e),
         }
 
     return {
