@@ -111,7 +111,7 @@ export default function ImportDocumentScreen() {
     }).start();
   };
 
-  // ── Pick document (PDF / DOCX / TXT / CSV / XLSX / XLS / Image) ────────────
+  // ── Pick document (PDF / DOCX / TXT / CSV / XLSX / XLS / Image / Video) ────
   const pickDocument = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
@@ -123,11 +123,13 @@ export default function ImportDocumentScreen() {
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'application/vnd.ms-excel',
           'image/*',
+          'video/*',
         ],
         copyToCacheDirectory: true,
       });
       if (result.canceled || !result.assets?.length) return;
       const a = result.assets[0];
+      if (!checkVideoSize(a.mimeType || '', a.size ?? 0)) return;
       setFile({
         uri:      a.uri,
         name:     a.name || 'document',
@@ -138,6 +140,45 @@ export default function ImportDocumentScreen() {
       setErrorMsg('');
     } catch {
       setErrorMsg('Could not open file picker. Please try again.');
+    }
+  };
+
+  // ── Video size guard (backend caps videos at 100 MB) ─────────────────────
+  const MAX_VIDEO_MB = 100;
+  const checkVideoSize = (mime: string, size: number): boolean => {
+    if (mime.startsWith('video/') && size > MAX_VIDEO_MB * 1024 * 1024) {
+      setErrorMsg(`That video is ${Math.round(size / (1024 * 1024))} MB — the limit is ${MAX_VIDEO_MB} MB. Try trimming the clip first.`);
+      return false;
+    }
+    return true;
+  };
+
+  // ── Pick form video (MP4 / MOV from camera roll) ──────────────────────────
+  const pickVideo = async () => {
+    try {
+      if (Platform.OS === 'android') {
+        await ImagePicker.requestMediaLibraryPermissionsAsync().catch(() => null);
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['videos'],
+        allowsEditing: false,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const a = result.assets[0];
+      const mime = a.mimeType ?? 'video/mp4';
+      if (!checkVideoSize(mime, a.fileSize ?? 0)) return;
+      setFile({
+        uri:      a.uri,
+        // Name the file after the exercise when the picker gives no name, so
+        // backend matching still has something to read.
+        name:     a.fileName ?? `form-video.${mime.includes('quicktime') ? 'mov' : 'mp4'}`,
+        mimeType: mime,
+        size:     a.fileSize ?? 0,
+      });
+      setPhase('selected');
+      setErrorMsg('');
+    } catch {
+      setErrorMsg('Could not open video picker. Please try again.');
     }
   };
 
@@ -368,7 +409,8 @@ export default function ImportDocumentScreen() {
               <Text style={s.heroTitle}>Upload Your Program</Text>
               <Text style={s.heroSub}>
                 Upload a coach-built plan and the app will extract the text for you.
-                Supported: PDF, Word, Excel, CSV, text files, and photos of written plans.
+                Supported: PDF, Word, Excel, CSV, text files, photos of written plans,
+                and videos as form examples.
               </Text>
             </View>
 
@@ -430,6 +472,20 @@ export default function ImportDocumentScreen() {
                 <Text style={s.pickSub}>Camera Roll</Text>
               </TouchableOpacity>
             </View>
+
+            {/* Form videos — recognized by filename, attached to the exercise */}
+            <TouchableOpacity style={s.videoCard} onPress={pickVideo} activeOpacity={0.8}>
+              <View style={[s.pickIcon, { backgroundColor: 'rgba(91,156,245,0.12)', width: 48, height: 48 }]}>
+                <MaterialCommunityIcons name="video-outline" size={26} color="#5B9CF5" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={s.pickLabel}>Form Videos</Text>
+                <Text style={s.pickSub}>
+                  MP4 · MOV — name the file after the exercise (e.g. "ssb box squat.mp4")
+                  and it attaches to that exercise automatically.
+                </Text>
+              </View>
+            </TouchableOpacity>
 
             {/* Paste text (tester item 3) — no file needed */}
             {!showPasteBox ? (
@@ -668,7 +724,18 @@ const s = StyleSheet.create({
   pickRow: {
     flexDirection: 'row',
     gap:           SPACING.md,
-    marginBottom:  SPACING.xl,
+    marginBottom:  SPACING.md,
+  },
+  videoCard: {
+    flexDirection:    'row',
+    alignItems:       'center',
+    gap:              SPACING.md,
+    backgroundColor:  COLORS.surface,
+    borderRadius:     RADIUS.lg,
+    borderWidth:      1,
+    borderColor:      COLORS.border,
+    padding:          SPACING.lg,
+    marginBottom:     SPACING.xl,
   },
   pickCard: {
     flex:             1,

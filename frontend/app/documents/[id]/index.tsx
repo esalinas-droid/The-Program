@@ -21,8 +21,15 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
+import { Video, ResizeMode } from 'expo-av';
+
 import { COLORS, SPACING, FONTS, RADIUS } from '../../../src/constants/theme';
-import { documentsApi, UserDocument } from '../../../src/utils/api';
+import {
+  documentsApi,
+  documentFileUrl,
+  documentFileHeaders,
+  UserDocument,
+} from '../../../src/utils/api';
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -70,6 +77,7 @@ function mimeToIcon(mime: string): string {
   if (mime.includes('wordprocessingml'))   return 'file-word-box';
   if (mime === 'text/plain')               return 'file-document-outline';
   if (mime.startsWith('image/'))           return 'file-image-outline';
+  if (mime.startsWith('video/'))           return 'video-outline';
   return 'file-outline';
 }
 
@@ -78,6 +86,7 @@ function mimeToAccent(mime: string): string {
   if (mime.includes('wordprocessingml'))   return '#1565C0';
   if (mime === 'text/plain')               return COLORS.accent;
   if (mime.startsWith('image/'))           return '#2A9D8F';
+  if (mime.startsWith('video/'))           return '#5B9CF5';
   return COLORS.accent;
 }
 
@@ -112,6 +121,12 @@ export default function DocumentDetailScreen() {
   const [error,     setError]     = useState('');
   const [deleting,  setDeleting]  = useState(false);
   const [reparsing, setReparsing] = useState(false);
+  // Auth headers for the video <Video> source (the file endpoint needs a token)
+  const [fileHeaders, setFileHeaders] = useState<Record<string, string> | null>(null);
+
+  useEffect(() => {
+    documentFileHeaders().then(setFileHeaders).catch(() => setFileHeaders({}));
+  }, []);
 
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -228,7 +243,8 @@ export default function DocumentDetailScreen() {
   }
 
   const isParsing  = doc.parseStatus === 'pending' || doc.parseStatus === 'parsing';
-  const isComplete = doc.parseStatus === 'complete';
+  const isVideo    = doc.documentType === 'form_video';
+  const isComplete = doc.parseStatus === 'complete' && !isVideo;
   const isFailed   = doc.parseStatus === 'failed';
 
   return (
@@ -277,7 +293,7 @@ export default function DocumentDetailScreen() {
           <View style={s.statusRow}>
             {isParsing && <ActivityIndicator size="small" color={statusColor(doc.parseStatus)} style={{ marginRight: 4 }} />}
             <Text style={[s.statusLabel, { color: statusColor(doc.parseStatus) }]}>
-              {statusLabel(doc.parseStatus)}
+              {isVideo ? 'Form video ready' : statusLabel(doc.parseStatus)}
             </Text>
           </View>
 
@@ -321,6 +337,47 @@ export default function DocumentDetailScreen() {
             }
           </TouchableOpacity>
         </View>
+      )}
+
+      {/* Form-example video: player + exercise match, no text/plan UI */}
+      {isVideo && (
+        <ScrollView
+          style={s.textScroll}
+          contentContainerStyle={[s.textContent, { paddingBottom: insets.bottom + 40 }]}
+        >
+          <Text style={s.videoTitle}>{doc.displayName || doc.filename}</Text>
+
+          {doc.matchedExercise ? (
+            <View style={s.matchPill}>
+              <MaterialCommunityIcons name="link-variant" size={14} color={COLORS.accent} />
+              <Text style={s.matchPillText}>Attached to exercise: {doc.matchedExercise}</Text>
+            </View>
+          ) : (
+            <View style={[s.matchPill, { borderColor: COLORS.border }]}>
+              <MaterialCommunityIcons name="information-outline" size={14} color={COLORS.text.muted} />
+              <Text style={[s.matchPillText, { color: COLORS.text.muted }]}>
+                No exercise recognized from the name — saved as "{doc.displayName || doc.filename}"
+              </Text>
+            </View>
+          )}
+
+          {fileHeaders ? (
+            <Video
+              style={s.videoPlayer}
+              source={{ uri: documentFileUrl(doc.documentId), headers: fileHeaders }}
+              useNativeControls
+              resizeMode={ResizeMode.CONTAIN}
+            />
+          ) : (
+            <ActivityIndicator style={{ marginTop: 40 }} color={COLORS.accent} />
+          )}
+
+          <Text style={s.videoHint}>
+            Find this clip again under Tools → Exercise Library → My Form Videos.
+            Tip: name video files after the exercise (e.g. "ssb box squat.mp4") so
+            they attach automatically.
+          </Text>
+        </ScrollView>
       )}
 
       {isComplete && (
@@ -557,6 +614,45 @@ const s = StyleSheet.create({
     fontSize:   FONTS.sizes.base,
     fontWeight: FONTS.weights.bold,
     color:      COLORS.surface,
+  },
+
+  // ── Form-video state
+  videoTitle: {
+    fontSize:     FONTS.sizes.lg,
+    fontWeight:   FONTS.weights.bold,
+    color:        COLORS.text.primary,
+    marginBottom: SPACING.sm,
+  },
+  matchPill: {
+    flexDirection:  'row',
+    alignItems:     'center',
+    gap:            6,
+    alignSelf:      'flex-start',
+    borderWidth:    1,
+    borderColor:    COLORS.accent + '55',
+    backgroundColor: COLORS.surface,
+    borderRadius:   RADIUS.full,
+    paddingHorizontal: SPACING.md,
+    paddingVertical:   6,
+    marginBottom:   SPACING.lg,
+  },
+  matchPillText: {
+    fontSize:   FONTS.sizes.xs,
+    color:      COLORS.accent,
+    fontWeight: FONTS.weights.semibold,
+    flexShrink: 1,
+  },
+  videoPlayer: {
+    width:           '100%',
+    aspectRatio:     16 / 9,
+    borderRadius:    RADIUS.lg,
+    backgroundColor: '#000',
+    marginBottom:    SPACING.lg,
+  },
+  videoHint: {
+    fontSize:   FONTS.sizes.xs,
+    color:      COLORS.text.muted,
+    lineHeight: 18,
   },
 
   // ── Complete state — text scroll

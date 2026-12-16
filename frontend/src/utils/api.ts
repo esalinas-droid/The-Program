@@ -855,7 +855,20 @@ export interface UserDocument {
   parsedAt?:    string | null;
   pageCount?:   number | null;
   documentType: string;
+  // Form-example videos (documentType === 'form_video')
+  displayName?:     string | null;
+  matchedExercise?: string | null;
 }
+
+/** URL of a document's original file (video playback, image preview).
+ *  The endpoint requires auth — pass documentFileHeaders() with it. */
+export const documentFileUrl = (docId: string): string =>
+  `${BASE}/api/documents/${docId}/file`;
+
+export const documentFileHeaders = async (): Promise<Record<string, string>> => {
+  const token = await getAuthToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
 
 export const documentsApi = {
   list: (): Promise<UserDocument[]> =>

@@ -6,10 +6,16 @@ Endpoints:
   POST   /api/documents/upload
   GET    /api/documents
   GET    /api/documents/{doc_id}
+  GET    /api/documents/{doc_id}/file                   (stream original, Range-aware)
   POST   /api/documents/{doc_id}/reparse
   DELETE /api/documents/{doc_id}
   POST   /api/documents/{doc_id}/build-plan            (7B — LLM extraction)
   POST   /api/documents/{doc_id}/activate-extracted-plan (7B — commit plan)
+
+Video uploads (form-example clips) are accepted too: no text parse runs,
+the filename becomes the display name, and the file is matched to an
+exercise from the library when the name allows it (documentType
+"form_video", fields displayName / matchedExercise).
 
 File storage: /app/storage/user_documents/{userId}/{docId}.{ext}
 Parse: background task via FastAPI BackgroundTasks
@@ -24,7 +30,8 @@ from pathlib import Path
 from typing import Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from middleware import get_current_user
@@ -55,6 +62,65 @@ def _serialize(doc: dict) -> dict:
         if hasattr(doc.get(f), "isoformat"):
             doc[f] = doc[f].isoformat()
     return doc
+
+
+# ── Form-example videos ──────────────────────────────────────────────────────
+# Videos skip the text-parse pipeline entirely: the filename is the content.
+
+VIDEO_MIME_TYPES: dict[str, str] = {
+    "video/mp4":        "mp4",
+    "video/quicktime":  "mov",   # iPhone camera roll
+    "video/webm":       "webm",
+    "video/x-m4v":      "m4v",
+    "video/3gpp":       "3gp",
+}
+MAX_VIDEO_BYTES = 100 * 1024 * 1024   # 100 MB — phone clips are far bigger than PDFs
+
+_MIME_BY_EXT = {ext: mime for mime, ext in {**SUPPORTED_MIME_TYPES, **VIDEO_MIME_TYPES}.items()}
+
+
+def _display_name_from_filename(filename: str) -> str:
+    """'ssb_box-squat.form.MOV' → 'Ssb Box Squat Form' (always non-empty)."""
+    stem = Path(filename or "").stem or "Form video"
+    words = [w for w in "".join(c if c.isalnum() else " " for c in stem).split() if w]
+    return " ".join(w.capitalize() if not w.isdigit() else w for w in words) or "Form video"
+
+
+def _match_exercise(filename: str) -> Optional[str]:
+    """Best-effort match of an upload's filename to a library exercise name.
+
+    Every word of the exercise's name (or of a known alias) must appear in the
+    filename; the match with the most words wins, so 'ssb box squat form.mp4'
+    picks 'SSB Box Squat' over any shorter candidate. Returns the canonical
+    exercise name, or None — the caller then falls back to the display name.
+    """
+    tokens = set(
+        w for w in "".join(c if c.isalnum() else " " for c in (filename or "").lower()).split() if w
+    )
+    if not tokens:
+        return None
+
+    candidates: list[tuple[str, str]] = []   # (match-against, canonical-name)
+    try:
+        from services.exercise_library import EXERCISE_DB
+        for ex in EXERCISE_DB.values():
+            candidates.append((ex["name"], ex["name"]))
+    except Exception:
+        pass
+    try:
+        from server import EXERCISE_NAME_MIGRATION_MAP
+        for alias, canonical in EXERCISE_NAME_MIGRATION_MAP.items():
+            candidates.append((alias, canonical))
+    except Exception:
+        pass
+
+    best: tuple[int, str] | None = None
+    for match_name, canonical in candidates:
+        words = [w for w in "".join(c if c.isalnum() else " " for c in match_name.lower()).split() if w]
+        if words and all(w in tokens for w in words):
+            if best is None or len(words) > best[0]:
+                best = (len(words), canonical)
+    return best[1] if best else None
 
 
 # ── Background parse task ───────────────────────────────────────────────────────────
@@ -195,35 +261,38 @@ async def upload_document(
 
     # ─ Validate MIME type ──────────────────────────────────────────────────
     content_type = (file.content_type or "").split(";")[0].strip().lower()
-    if content_type not in SUPPORTED_MIME_TYPES:
+    is_video = content_type in VIDEO_MIME_TYPES
+    if not is_video and content_type not in SUPPORTED_MIME_TYPES:
         raise HTTPException(
             status_code=415,
-            detail=f"Unsupported file type '{content_type}'. Supported: PDF, JPG, PNG, DOCX, TXT.",
+            detail=f"Unsupported file type '{content_type}'. Supported: PDF, JPG, PNG, DOCX, TXT, CSV, XLSX, and videos (MP4, MOV, WEBM).",
         )
 
-    # ─ Check parse deps are available ──────────────────────────────────────
-    caps = check_parse_capabilities()
-    if not caps["ok"]:
-        missing = [k for k, v in caps["details"].items() if v not in ("ok",) and not v.startswith("tesseract")]
-        raise HTTPException(
-            status_code=503,
-            detail="Document parsing is currently unavailable. Please contact support.",
-        )
+    # ─ Check parse deps are available (videos skip the parse pipeline) ─────
+    if not is_video:
+        caps = check_parse_capabilities()
+        if not caps["ok"]:
+            missing = [k for k, v in caps["details"].items() if v not in ("ok",) and not v.startswith("tesseract")]
+            raise HTTPException(
+                status_code=503,
+                detail="Document parsing is currently unavailable. Please contact support.",
+            )
 
     # ─ Read file and validate size ──────────────────────────────────────────
     contents = await file.read()
     size_bytes = len(contents)
-    if size_bytes > MAX_FILE_BYTES:
+    max_bytes = MAX_VIDEO_BYTES if is_video else MAX_FILE_BYTES
+    if size_bytes > max_bytes:
         raise HTTPException(
             status_code=413,
-            detail=f"File too large ({size_bytes // 1024} KB). Maximum is 10 MB.",
+            detail=f"File too large ({size_bytes // (1024 * 1024)} MB). Maximum is {max_bytes // (1024 * 1024)} MB for {'videos' if is_video else 'documents'}.",
         )
     if size_bytes == 0:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
     # ─ Save to disk ───────────────────────────────────────────────────────────────
     doc_id  = str(uuid.uuid4())
-    ext     = SUPPORTED_MIME_TYPES[content_type]
+    ext     = VIDEO_MIME_TYPES[content_type] if is_video else SUPPORTED_MIME_TYPES[content_type]
     storage_dir  = _doc_dir(userId)
     storage_path = str(storage_dir / f"{doc_id}.{ext}")
 
@@ -232,10 +301,11 @@ async def upload_document(
 
     # ─ Create MongoDB record ───────────────────────────────────────────────────────
     now = datetime.now(timezone.utc)
+    filename = file.filename or f"upload.{ext}"
     record = {
         "documentId":   doc_id,
         "userId":       userId,
-        "filename":     file.filename or f"upload.{ext}",
+        "filename":     filename,
         "contentType":  content_type,
         "sizeBytes":    size_bytes,
         "storagePath":  storage_path,
@@ -247,16 +317,41 @@ async def upload_document(
         "pageCount":    None,
         "documentType": "program",
     }
+    if is_video:
+        # Videos carry no extractable text: the filename IS the content.
+        # Recognize the exercise from it when possible; keep the name regardless.
+        display_name = _display_name_from_filename(filename)
+        matched      = _match_exercise(filename)
+        record.update({
+            "documentType":    "form_video",
+            "displayName":     display_name,
+            "matchedExercise": matched,
+            "parseStatus":     "complete",
+            "parsedAt":        now,
+            "parsedText":      f"Form example video: {display_name}"
+                               + (f" (exercise: {matched})" if matched else ""),
+        })
     await db.user_documents.insert_one(record)
     await db.user_documents.create_index(
         [("userId", 1), ("uploadedAt", -1)], background=True
     )
 
-    # ─ Kick off background parse ────────────────────────────────────────────────
-    background_tasks.add_task(_run_parse, db, doc_id, storage_path, content_type)
-    logger.info("[DOC UPLOAD] user=%s doc=%s file=%s size=%d", userId, doc_id, file.filename, size_bytes)
+    # ─ Kick off background parse (documents only — videos are already complete) ─
+    if not is_video:
+        background_tasks.add_task(_run_parse, db, doc_id, storage_path, content_type)
+    logger.info(
+        "[DOC UPLOAD] user=%s doc=%s file=%s size=%d video=%s match=%s",
+        userId, doc_id, file.filename, size_bytes, is_video,
+        record.get("matchedExercise") if is_video else "-",
+    )
 
-    return {"documentId": doc_id, "parseStatus": "pending"}
+    return {
+        "documentId":      doc_id,
+        "parseStatus":     record["parseStatus"],
+        "documentType":    record["documentType"],
+        "matchedExercise": record.get("matchedExercise"),
+        "displayName":     record.get("displayName"),
+    }
 
 
 @documents_router.get("/documents")
@@ -285,6 +380,77 @@ async def get_document(doc_id: str, userId: str = Depends(get_current_user)):
     return _serialize(doc)
 
 
+@documents_router.get("/documents/{doc_id}/file")
+async def get_document_file(
+    doc_id: str,
+    request: Request,
+    userId: str = Depends(get_current_user),
+):
+    """Stream a document's original file. Supports HTTP Range requests, which
+    native video players (AVPlayer / ExoPlayer) require for playback/seek."""
+    from server import db
+
+    doc = await db.user_documents.find_one({"documentId": doc_id})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if doc["userId"] != userId:
+        raise HTTPException(status_code=403, detail="Not your document.")
+    path = doc.get("storagePath", "")
+    if not path or not os.path.exists(path):
+        raise HTTPException(status_code=409, detail="Source file no longer on disk.")
+
+    file_size    = os.path.getsize(path)
+    content_type = doc.get("contentType") or "application/octet-stream"
+    range_header = request.headers.get("range", "")
+
+    start, end = 0, file_size - 1
+    is_partial = False
+    if range_header.startswith("bytes="):
+        try:
+            spec = range_header[len("bytes="):].split(",")[0].strip()
+            s, _, e = spec.partition("-")
+            if s:
+                start = int(s)
+                end   = int(e) if e else file_size - 1
+            elif e:                       # suffix form: bytes=-N (last N bytes)
+                start = max(0, file_size - int(e))
+            end = min(end, file_size - 1)
+            if start > end or start >= file_size:
+                return Response(
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{file_size}"},
+                )
+            is_partial = True
+        except ValueError:
+            start, end, is_partial = 0, file_size - 1, False
+
+    chunk_len = end - start + 1
+
+    def iter_chunk(p: str, offset: int, length: int, block: int = 512 * 1024):
+        with open(p, "rb") as fh:
+            fh.seek(offset)
+            remaining = length
+            while remaining > 0:
+                data = fh.read(min(block, remaining))
+                if not data:
+                    break
+                remaining -= len(data)
+                yield data
+
+    headers = {
+        "Accept-Ranges":  "bytes",
+        "Content-Length": str(chunk_len),
+    }
+    if is_partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+    return StreamingResponse(
+        iter_chunk(path, start, chunk_len),
+        status_code=206 if is_partial else 200,
+        media_type=content_type,
+        headers=headers,
+    )
+
+
 @documents_router.post("/documents/{doc_id}/reparse")
 async def reparse_document(
     doc_id: str,
@@ -299,6 +465,8 @@ async def reparse_document(
         raise HTTPException(status_code=404, detail="Document not found.")
     if doc["userId"] != userId:
         raise HTTPException(status_code=403, detail="Not your document.")
+    if doc.get("documentType") == "form_video":
+        raise HTTPException(status_code=400, detail="Videos have no text to extract.")
     if not os.path.exists(doc["storagePath"]):
         raise HTTPException(status_code=409, detail="Source file no longer on disk. Please re-upload.")
 
@@ -371,6 +539,8 @@ async def build_plan_from_document(
         raise HTTPException(status_code=404, detail="Document not found.")
     if doc["userId"] != userId:
         raise HTTPException(status_code=403, detail="Not your document.")
+    if doc.get("documentType") == "form_video":
+        raise HTTPException(status_code=400, detail="A form video can't be turned into a plan — upload a program document instead.")
     if doc.get("parseStatus") != "complete":
         raise HTTPException(
             status_code=400,

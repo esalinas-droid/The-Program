@@ -2,7 +2,7 @@
 Exercise library — used by the plan generator to select exercises
 based on training goal, phase, block, and injury profile.
 """
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 # ─── Exercise data ────────────────────────────────────────────────────────────
 # Each entry: id → {name, pattern, category, equipment, contraindications,
@@ -559,6 +559,3 @@ def get_exercise_cues(ex_id: str) -> List[str]:
 
 def get_exercise_load_ref(ex_id: str) -> Optional[str]:
     return EXERCISE_DB.get(ex_id, {}).get("load_ref")
-
-
-from typing import Optional
