@@ -20,6 +20,7 @@ import AddExerciseSheet, {
   PrescriptionType, AddedExercise, PRESCRIPTION_TYPES,
 } from '../src/components/AddExerciseSheet';
 import HowToModal from '../src/components/HowToModal';
+import ExerciseTimer from '../src/components/ExerciseTimer';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const HEADER_HEIGHT = 56;
@@ -213,6 +214,7 @@ function SetRow({
 
   // "Saved ✓" flash — triggers once when committed flips true
   const [showSaved, setShowSaved] = useState(false);
+  const [timerOpen, setTimerOpen] = useState(false);
   const prevCommittedRef = useRef(false);
   useEffect(() => {
     if (committed && !prevCommittedRef.current) {
@@ -284,10 +286,35 @@ function SetRow({
           <FieldInput value={set.duration} onChange={v => onChange('duration', v)} placeholder="0" locked={isLocked} />
         </View>
         <UnitPills options={['sec', 'min']} value={set.durationUnit} onChange={v => onChange('durationUnit', v)} disabled={isLocked} />
+        {!isLocked && (
+          <TouchableOpacity
+            style={sc.timerBtn}
+            onPress={() => setTimerOpen(true)}
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+          >
+            <MaterialCommunityIcons name="timer-outline" size={17} color={GOLD} />
+          </TouchableOpacity>
+        )}
         {showSide && (
           <UnitPills options={['L', 'B', 'R']} value={set.side} onChange={v => onChange('side', set.side === v ? '' : v)} disabled={isLocked} />
         )}
         {trashEl}{savedEl}
+        <ExerciseTimer
+          visible={timerOpen}
+          onClose={() => setTimerOpen(false)}
+          initialTarget={(() => {
+            const n = parseFloat(set.duration);
+            if (!isFinite(n) || n <= 0) return undefined;
+            return Math.round(set.durationUnit === 'min' ? n * 60 : n);
+          })()}
+          onUse={(seconds) => {
+            if (set.durationUnit === 'min') {
+              onChange('duration', String(Math.round((seconds / 60) * 10) / 10));
+            } else {
+              onChange('duration', String(seconds));
+            }
+          }}
+        />
       </View>
     );
   }
@@ -1361,6 +1388,11 @@ const sc = StyleSheet.create({
   unitPillDisabled: { opacity: 0.5 },
   trashBtn: {
     width: 28, height: 36, alignItems: 'center', justifyContent: 'center',
+  },
+  timerBtn: {
+    width: 32, height: 36, borderRadius: RADIUS.md,
+    borderWidth: 1, borderColor: `${GOLD}55`, backgroundColor: `${GOLD}10`,
+    alignItems: 'center', justifyContent: 'center', flexShrink: 0,
   },
 
   // Unit pills

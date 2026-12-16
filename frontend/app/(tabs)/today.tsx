@@ -30,6 +30,7 @@ import { ProgramSession, TodaySessionResponse } from '../../src/types';
 import ExercisePicker, { PickedExercise } from '../../src/components/ExercisePicker';
 import AskCoachButton from '../../src/components/AskCoachButton';
 import HowToModal from '../../src/components/HowToModal';
+import ExerciseTimer from '../../src/components/ExerciseTimer';
 
 // ── Skip-list matcher ─────────────────────────────────────────────────────────
 // The today-only skip list ('today_skipped_exercises') stores entries written
@@ -2016,6 +2017,9 @@ function SetRow({ set, setNum, logged, fields, setValues, onValueChange, onLog, 
   const ORANGE = '#FFA726';
   const isGPP = fields.some(f => f.type === 'time') && fields.some(f => f.type === 'weight');
   const activeCircle = isGPP ? ORANGE : circleColor;
+  // Timed exercises get a live stopwatch/countdown (testing note 2)
+  const timeField = fields.find(f => f.type === 'time');
+  const [timerOpen, setTimerOpen] = useState(false);
 
   // ── REMOVE MODE ──
   if (removeMode) {
@@ -2235,6 +2239,36 @@ function SetRow({ set, setNum, logged, fields, setValues, onValueChange, onLog, 
         </>
       )}
 
+      {/* Timed exercise: stopwatch/countdown that fills the seconds field */}
+      {timeField && !logged ? (
+        <TouchableOpacity
+          onPress={() => setTimerOpen(true)}
+          style={sr.timerBtn}
+          activeOpacity={0.75}
+          hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+          accessibilityLabel="Open exercise timer"
+        >
+          <MaterialCommunityIcons name="timer-outline" size={18} color={COLORS.accent} />
+        </TouchableOpacity>
+      ) : null}
+      {timeField ? (
+        <ExerciseTimer
+          visible={timerOpen}
+          onClose={() => setTimerOpen(false)}
+          initialTarget={(() => {
+            const cur = parseFloat(setValues.timeElapsed ?? '');
+            if (!cur || cur <= 0) return undefined;
+            return timeField.unit === 'min' ? Math.round(cur * 60) : Math.round(cur);
+          })()}
+          onUse={(seconds) => {
+            const v = timeField.unit === 'min'
+              ? String(Math.round((seconds / 60) * 10) / 10)
+              : String(seconds);
+            onValueChange('timeElapsed', v);
+          }}
+        />
+      ) : null}
+
       {/* LOG / Done — the checkmark is a button too: tapping it un-logs the set,
           so an accidental tap doesn't force the athlete through edit mode. */}
       {!logged ? (
@@ -2279,6 +2313,7 @@ const sr = StyleSheet.create({
   // Reps-only input: wider than standard reps since there is no weight column
   repsOnlyInput: { flex: 2.5, minWidth: 0 },
   sep:       { fontSize: 14, color: COLORS.text.muted, fontWeight: FONTS.weights.heavy },
+  timerBtn:  { width: 34, height: 36, borderRadius: RADIUS.md, borderWidth: 1, borderColor: COLORS.accent + '55', backgroundColor: COLORS.accent + '10', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   logBtn:    { backgroundColor: COLORS.accent, paddingHorizontal: 14, paddingVertical: 8, borderRadius: RADIUS.md, minWidth: 52, alignItems: 'center' },
   logBtnText:{ color: COLORS.primary, fontSize: 11, fontWeight: FONTS.weights.heavy, letterSpacing: 1 },
   doneWrap:  { width: 52, alignItems: 'center' },
