@@ -23,11 +23,20 @@ def get_model() -> str:
 _client: Optional[anthropic.AsyncAnthropic] = None
 
 
+class ClaudeNotConfigured(RuntimeError):
+    """ANTHROPIC_API_KEY is missing: a deployment problem, not a transient one."""
+
+
+def is_configured() -> bool:
+    """Whether ANTHROPIC_API_KEY is set. Reported (as a boolean) by /api/health."""
+    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+
+
 def _get_client() -> anthropic.AsyncAnthropic:
     global _client
     if _client is None:
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            raise RuntimeError("ANTHROPIC_API_KEY env var not set")
+        if not is_configured():
+            raise ClaudeNotConfigured("ANTHROPIC_API_KEY env var not set")
         _client = anthropic.AsyncAnthropic()
     return _client
 
@@ -35,6 +44,23 @@ def _get_client() -> anthropic.AsyncAnthropic:
 FRIENDLY_LLM_ERROR = (
     "The AI service is temporarily unavailable — please try again in a minute."
 )
+
+NOT_CONFIGURED_ERROR = (
+    "The AI service is not configured on the server. "
+    "Please contact support — retrying will not help."
+)
+
+
+def friendly_llm_error(exc: Exception) -> str:
+    """User-facing message for a failed Claude call.
+
+    A missing API key fails every retry until an operator fixes the deployment,
+    so it must not be disguised as the transient 'try again in a minute' error
+    (that disguise is how the Dec 2026 missing-key outage went undiagnosed).
+    """
+    if isinstance(exc, ClaudeNotConfigured):
+        return NOT_CONFIGURED_ERROR
+    return FRIENDLY_LLM_ERROR
 
 
 async def claude_complete(
