@@ -6,6 +6,7 @@ export default function ToolsLayout() {
     <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: COLORS.background } }}>
       <Stack.Screen name="calculator" />
       <Stack.Screen name="converter" />
+      <Stack.Screen name="plates" />
       <Stack.Screen name="barguide" />
       <Stack.Screen name="checkin" />
       <Stack.Screen name="library" />

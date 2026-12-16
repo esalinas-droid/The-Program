@@ -83,6 +83,7 @@ export default function ToolsScreen() {
           <GridTool testID="tool-calculator" icon="calculator"    label="Max Calculator" desc="Epley + Brzycki formulas" color={GOLD}    onPress={() => router.push('/tools/calculator')} />
           <GridTool testID="tool-converter"  icon="scale-balance" label="lbs / kg"        desc="Converter + plate math"  color="#5B9CF5" onPress={() => router.push('/tools/converter')}  />
         </View>
+        <ListTool testID="tool-plates" icon="weight" label="Plate Loader" desc="Tap the plates on the bar — totals the weight" color="#4DCEA6" onPress={() => router.push('/tools/plates')} />
 
         {/* ── TRAINING ── */}
         <Text style={s.sectionLabel}>TRAINING</Text>
