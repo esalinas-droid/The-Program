@@ -723,8 +723,12 @@ export default function Dashboard() {
         <View style={s.statsStrip}>
           <StripStat
             label="SESSIONS"
-            value={`${weekStats?.sessionsCompleted ?? 0}/${weekStats?.sessionsPlanned ?? 4}`}
-            accent={(weekStats?.sessionsCompleted ?? 0) >= (weekStats?.sessionsPlanned ?? 4)}
+            value={profile?.training_mode === 'free'
+              ? `${weekStats?.sessionsCompleted ?? 0}`
+              : `${weekStats?.sessionsCompleted ?? 0}/${weekStats?.sessionsPlanned ?? 4}`}
+            accent={profile?.training_mode === 'free'
+              ? (weekStats?.sessionsCompleted ?? 0) > 0
+              : (weekStats?.sessionsCompleted ?? 0) >= (weekStats?.sessionsPlanned ?? 4)}
           />
           <View style={s.statsDivider} />
           <StripStat
@@ -735,8 +739,10 @@ export default function Dashboard() {
           <View style={s.statsDivider} />
           <StripStat
             label="COMPLETION"
-            value={weekStats?.completionRate != null ? `${weekStats.completionRate}%` : '—'}
-            accent={(weekStats?.completionRate ?? 0) >= 75}
+            value={profile?.training_mode === 'free'
+              ? '—'
+              : weekStats?.completionRate != null ? `${weekStats.completionRate}%` : '—'}
+            accent={profile?.training_mode !== 'free' && (weekStats?.completionRate ?? 0) >= 75}
           />
         </View>
 
@@ -774,7 +780,7 @@ export default function Dashboard() {
         </View>
 
         {/* ── WEEKLY REVIEW — one line until the athlete asks for it ── */}
-        {weeklyReview?.hasReview && (
+        {profile?.training_mode !== 'free' && weeklyReview?.hasReview && (
           <TouchableOpacity style={s.recapLink} onPress={() => setExpandedRecap(v => !v)} activeOpacity={0.7}>
             <MaterialCommunityIcons name="calendar-check-outline" size={14} color={COLORS.accentBlue} />
             <Text style={s.recapLinkText}>
@@ -783,7 +789,7 @@ export default function Dashboard() {
             <Text style={{ fontSize: FONTS.sizes.xs, fontWeight: FONTS.weights.semibold, color: COLORS.accentBlue }}>{expandedRecap ? 'Hide ↑' : 'Read ›'}</Text>
           </TouchableOpacity>
         )}
-        {expandedRecap && weeklyReview?.hasReview && (
+        {profile?.training_mode !== 'free' && expandedRecap && weeklyReview?.hasReview && (
           <View style={s.weeklyReviewCard} testID="weekly-review-card">
             <View style={s.priorityCardHeader}>
               <View style={[s.priorityIconBadge, { backgroundColor: COLORS.accentBlue + '25' }]}>

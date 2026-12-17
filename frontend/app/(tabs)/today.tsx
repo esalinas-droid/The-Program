@@ -682,11 +682,20 @@ function trackerLogsToExercises(logs: any[]): {
 
         // Always pre-fill values: for completed sets these are the recorded actuals;
         // for incomplete sets these are the prescribed targets shown as starting inputs.
+        // Timed sets from the New Session screen store duration + durationUnit,
+        // not elapsedTime — read both so the time never renders blank here.
+        const timedSecs = log.elapsedTime
+          ? Number(log.elapsedTime)
+          : (log.duration
+              ? (String(log.durationUnit || 'sec').startsWith('min')
+                  ? Number(log.duration) * 60
+                  : Number(log.duration))
+              : 0);
         setValuesMap[setId] = {
           weight:  log.weight > 0   ? String(log.weight)       : '',
           reps:    log.reps > 0     ? String(log.reps)         : '',
           ...(log.rpe > 0           ? { rpe:         String(log.rpe)          } : {}),
-          ...(log.elapsedTime       ? { timeElapsed:  String(log.elapsedTime)  } : {}),
+          ...(timedSecs > 0         ? { timeElapsed:  String(Math.round(timedSecs)) } : {}),
           ...(log.distance          ? { distance:     String(log.distance)     } : {}),
           ...(log.calories          ? { calories:     String(log.calories)     } : {}),
           ...(log.weightUnit        ? { weightUnit:   log.weightUnit           } : {}),

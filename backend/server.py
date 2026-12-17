@@ -5285,6 +5285,25 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
                             if _fs: break
 
                 if _fs:
+                    # What the athlete actually logged against today's session,
+                    # so the coach never claims logged sets are "still open"
+                    # (tracker week-0 sets belong to tracker, not this session).
+                    _logged_today: dict = {}
+                    try:
+                        _tl = await db.log.find(
+                            {"userId": userId,
+                             "date": datetime.now().strftime("%Y-%m-%d"),
+                             "completed": {"$ne": "no"}},
+                            projection={"exercise": 1, "week": 1},
+                        ).to_list(500)
+                        for _lg in _tl:
+                            if _lg.get("week") == 0:
+                                continue
+                            _nm = (_lg.get("exercise") or "").strip().lower()
+                            if _nm:
+                                _logged_today[_nm] = _logged_today.get(_nm, 0) + 1
+                    except Exception:
+                        _logged_today = {}
                     _ex_lines = []
                     _has_plan_warmup = False
                     for _ex in (_fs.exercises or []):
@@ -5292,7 +5311,9 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
                         if _cat == "warmup":
                             _has_plan_warmup = True
                         _presc = _ex.prescription or "(see prescription)"
-                        _ex_lines.append(f"  - {_ex.name} [{_cat}]: {_presc}")
+                        _done  = _logged_today.get((_ex.name or "").strip().lower(), 0)
+                        _done_tag = f"  — {_done} set(s) logged today" if _done else ""
+                        _ex_lines.append(f"  - {_ex.name} [{_cat}]: {_presc}{_done_tag}")
                     # Generated plans carry no warm-up exercises in session.exercises —
                     # the Today screen fetches them from /warmup/today and shows them
                     # client-side only. Pull the same personalized warm-up here so the
@@ -5310,11 +5331,19 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
                                 )
                         except Exception as _wu_err:
                             logger.warning(f"[Coach] warm-up context unavailable: {_wu_err}")
+                    _logged_summary = (
+                        f"\nLogged so far today: {sum(_logged_today.values())} set(s) across "
+                        f"{len(_logged_today)} exercise(s). Sets without the 'logged today' tag are not done yet. "
+                        "An athlete's set with no effort entered has no RPE — never invent one."
+                        if _logged_today else
+                        "\nNothing logged yet today."
+                    )
                     today_session_context = (
                         f"Phase: {_fm.get('phase','?')} | Block: {_fm.get('block','?')} | Week {_fm.get('week','?')}\n"
                         f"Session Type: {_fs.sessionType}\n"
                         + _wu_block
                         + "Exercises:\n" + ("\n".join(_ex_lines) if _ex_lines else "  (none listed)")
+                        + _logged_summary
                     )
                 elif not today_session_context:
                     today_session_context = "Today: rest day — no prescribed session."
@@ -6502,6 +6531,14 @@ async def _ensure_plan_loaded(uid: str = None) -> bool:
     # ── 2. Fall back: regenerate from profile data ─────────────────────────────
     profile_doc = await db.profile.find_one({"userId": user_id})
     if not profile_doc:
+        return False
+    # Regeneration is a RECOVERY path for program users whose saved plan went
+    # missing — never an onboarding path. A tracking-only account, or one that
+    # never finished program intake, must not be handed a silently generated
+    # program (this is how Roadmap/Track showed program content with no plan).
+    if (profile_doc.get("training_mode") or "program") == "free":
+        return False
+    if not profile_doc.get("onboardingComplete"):
         return False
 
     try:
@@ -8048,6 +8085,11 @@ async def get_weekly_review(userId: str = Depends(get_current_user)):
     log_docs = await db.log.find(
         {**_user_or_orphan(userId), "date": {"$gte": week_start, "$lte": week_end}}
     ).to_list(500)
+
+    # Nothing trained this week means nothing to recap — a brand-new account
+    # must not see "Week 1 recap ready, 0/4 sessions".
+    if not log_docs:
+        return {"hasReview": False, "reason": "no_training_this_week"}
 
     # Stats
     sessions_planned = int(profile_doc.get("trainingDaysCount", 4)) if profile_doc else 4

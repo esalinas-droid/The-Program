@@ -125,6 +125,19 @@ function hasAnyValue(set: SessionSet, type: PrescriptionType): boolean {
   }
 }
 
+// Alert.alert is a no-op on react-native-web — use window.confirm there so the
+// unsaved-work warning actually shows in a browser.
+function confirmLeave(title: string, message: string, onLeave: () => void) {
+  if (Platform.OS === 'web') {
+    if (window.confirm(`${title}\n\n${message}`)) onLeave();
+    return;
+  }
+  Alert.alert(title, message, [
+    { text: 'Keep editing', style: 'cancel' },
+    { text: 'Leave anyway', style: 'destructive', onPress: onLeave },
+  ]);
+}
+
 // ── Sub-components ────────────────────────────────────────────────────────────
 
 /** Tiny numeric input cell */
@@ -671,7 +684,8 @@ function ExerciseCard({  exercise, isFirst, isLast,
   exerciseNote: string;
   onNoteChange: (v: string) => void;
 }) {
-  const addLabel = exercise.prescriptionType === 'distance' ? '+ Add trip' : '+ Add set';
+  // The plus comes from the icon next to the label — a '+' here doubled it.
+  const addLabel = exercise.prescriptionType === 'distance' ? 'Add trip' : 'Add set';
   const badgeLabel = TYPE_BADGE[exercise.prescriptionType] ?? exercise.prescriptionType.toUpperCase();
   // Active set = first uncommitted set in this exercise
   const firstUncommittedId = exercise.sets.find(s => !s.committed)?.id ?? null;
@@ -1011,8 +1025,37 @@ export default function TrackerSessionScreen() {
     }
   };
 
-  /** Finish: committed sets already in DB — just go back */
-  const handleFinish = () => router.back();
+  /** Sets that hold values but were never committed — they'd be lost on leave. */
+  const uncommittedCount = exercises.reduce(
+    (n, ex) => n + ex.sets.filter(st => !st.committed && hasAnyValue(st, ex.prescriptionType)).length,
+    0,
+  );
+
+  /** Finish: committed sets already in DB — warn if typed sets were never saved. */
+  const handleFinish = () => {
+    if (uncommittedCount > 0) {
+      confirmLeave(
+        'Unsaved sets',
+        `${uncommittedCount} set(s) have values but were never checked off, so they are NOT saved. Tap the check on each set to save it, or leave and lose them.`,
+        () => router.back(),
+      );
+      return;
+    }
+    router.back();
+  };
+
+  /** Back arrow: same guard as Finish. */
+  const handleBack = () => {
+    if (uncommittedCount > 0) {
+      confirmLeave(
+        'Leave without saving?',
+        `${uncommittedCount} set(s) have values but were never checked off, so they are NOT saved. Tap the check on each set to save it, or leave and lose them.`,
+        () => router.back(),
+      );
+      return;
+    }
+    router.back();
+  };
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
@@ -1024,7 +1067,7 @@ export default function TrackerSessionScreen() {
       >
         {/* ── Header ─────────────────────────────────────────────────────── */}
         <View style={sc.header}>
-          <TouchableOpacity onPress={() => router.back()} style={sc.headerBack}>
+          <TouchableOpacity onPress={handleBack} style={sc.headerBack}>
             <MaterialCommunityIcons name="arrow-left" size={22} color={COLORS.text.primary} />
           </TouchableOpacity>
           <Text style={sc.headerTitle}>New session</Text>
