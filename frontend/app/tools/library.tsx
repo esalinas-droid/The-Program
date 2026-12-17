@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView, TextInput, Linking, KeyboardAvoidingView, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, FONTS, RADIUS } from '../../src/constants/theme';
+import { documentsApi, UserDocument } from '../../src/utils/api';
 
 const TABS = ['Exercises', 'Warm-Ups', 'Rehab', 'Events'];
 
@@ -91,6 +92,17 @@ export default function LibraryScreen() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState(0);
   const [search, setSearch] = useState('');
+  const [formVideos, setFormVideos] = useState<UserDocument[]>([]);
+
+  // User-uploaded form-example videos (best-effort; library works without them)
+  useEffect(() => {
+    documentsApi.list()
+      .then(docs => setFormVideos(docs.filter(d => d.documentType === 'form_video')))
+      .catch(() => {});
+  }, []);
+
+  const videosForExercise = (name: string) =>
+    formVideos.filter(v => (v.matchedExercise || '').toLowerCase() === name.toLowerCase());
 
   const filteredExercises = EXERCISES.filter(e =>
     e.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -129,6 +141,30 @@ export default function LibraryScreen() {
         {/* Exercises Tab */}
         {activeTab === 0 && (
           <>
+            {/* My Form Videos — uploaded clips, matched by filename */}
+            {formVideos.length > 0 && (
+              <View style={s.fvCard}>
+                <Text style={s.fvTitle}>MY FORM VIDEOS</Text>
+                {formVideos.map(v => (
+                  <TouchableOpacity
+                    key={v.documentId}
+                    style={s.fvRow}
+                    onPress={() => router.push(`/documents/${v.documentId}` as any)}
+                    activeOpacity={0.75}
+                  >
+                    <MaterialCommunityIcons name="play-circle-outline" size={22} color="#5B9CF5" />
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.fvName} numberOfLines={1}>{v.displayName || v.filename}</Text>
+                      <Text style={s.fvMatch} numberOfLines={1}>
+                        {v.matchedExercise ? `Exercise: ${v.matchedExercise}` : 'No exercise matched — saved by name'}
+                      </Text>
+                    </View>
+                    <MaterialCommunityIcons name="chevron-right" size={18} color={COLORS.text.muted} />
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+
             <TextInput testID="lib-search" style={s.searchInput} value={search} onChangeText={setSearch} placeholder="Search exercises..." placeholderTextColor={COLORS.text.muted} />
             {filteredExercises.map(ex => (
               <View testID={`lib-ex-${ex.name}`} key={ex.name} style={s.exCard}>
@@ -143,9 +179,20 @@ export default function LibraryScreen() {
                 </View>
                 <Text style={s.exFocus}>Focus: {ex.focus}</Text>
                 <Text style={s.exCue}>"{ex.cue}"</Text>
-                <TouchableOpacity testID={`yt-ex-${ex.name}`} style={s.ytBtn} onPress={() => Linking.openURL(`https://www.youtube.com/results?search_query=${encodeURIComponent(ex.ytSearch)}`)}>
-                  <Text style={s.ytBtnText}>▶ Demo</Text>
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', gap: SPACING.sm }}>
+                  <TouchableOpacity testID={`yt-ex-${ex.name}`} style={s.ytBtn} onPress={() => Linking.openURL(`https://www.youtube.com/results?search_query=${encodeURIComponent(ex.ytSearch)}`)}>
+                    <Text style={s.ytBtnText}>▶ Demo</Text>
+                  </TouchableOpacity>
+                  {videosForExercise(ex.name).slice(0, 1).map(v => (
+                    <TouchableOpacity
+                      key={v.documentId}
+                      style={[s.ytBtn, s.myVideoBtn]}
+                      onPress={() => router.push(`/documents/${v.documentId}` as any)}
+                    >
+                      <Text style={[s.ytBtnText, { color: '#5B9CF5' }]}>▶ My form video</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
               </View>
             ))}
           </>
@@ -262,6 +309,12 @@ const s = StyleSheet.create({
   exCue: { fontSize: FONTS.sizes.xs, color: COLORS.text.muted, fontStyle: 'italic', marginBottom: 6 },
   ytBtn: { alignSelf: 'flex-start', backgroundColor: COLORS.surfaceHighlight, paddingHorizontal: 9, paddingVertical: 3, borderRadius: RADIUS.sm },
   ytBtnText: { color: COLORS.text.secondary, fontSize: FONTS.sizes.xs, fontWeight: FONTS.weights.semibold as any },
+  myVideoBtn: { borderWidth: 1, borderColor: '#5B9CF5' + '55' },
+  fvCard: { marginHorizontal: SPACING.lg, marginBottom: SPACING.sm, backgroundColor: COLORS.surface, borderRadius: RADIUS.md, padding: SPACING.md, borderLeftWidth: 2, borderLeftColor: '#5B9CF5' },
+  fvTitle: { fontSize: 10, fontWeight: FONTS.weights.heavy as any, color: '#5B9CF5', letterSpacing: 2, marginBottom: SPACING.sm },
+  fvRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: COLORS.border },
+  fvName: { fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.semibold as any, color: COLORS.text.primary },
+  fvMatch: { fontSize: FONTS.sizes.xs, color: COLORS.text.muted },
   wuCard: { marginHorizontal: SPACING.lg, marginBottom: SPACING.sm, backgroundColor: COLORS.surface, borderRadius: RADIUS.md, padding: SPACING.md },
   wuType: { fontSize: FONTS.sizes.xs, fontWeight: FONTS.weights.bold as any, color: COLORS.accent, marginBottom: SPACING.sm, letterSpacing: 0.5 },
   drillRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: COLORS.border },

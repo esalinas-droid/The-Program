@@ -214,6 +214,14 @@ export const logApi = {
    * Fetch specific entries by their MongoDB _id strings.
    * Used by tracker-review edit mode to pre-populate the form.
    */
+  /**
+   * "What did I use last time?" for a batch of exercise names.
+   * Matches on normalized names server-side, with a fuzzy same-movement
+   * fallback (exact:false + matchedName) because program exercise names
+   * drift between sessions.
+   */
+  lastUsed: (exerciseNames: string[]): Promise<Record<string, LastUsedEntry | null>> =>
+    api(`/log/last-used?exercises=${encodeURIComponent(exerciseNames.join(','))}`),
   byIds: (ids: string[]) =>
     api(`/log/by-ids?ids=${encodeURIComponent(ids.join(','))}`),
   /**
@@ -446,6 +454,28 @@ export const substitutionApi = {
 };
 
 // Injury sync / plan intelligence
+/** One historical set from GET /log/last-used. */
+export interface LastUsedSet {
+  weight: number;
+  reps: number;
+  rpe?: number;
+  weightUnit?: string;
+  elapsedTime?: number;
+  duration?: number;
+  distance?: number;
+  distanceUnit?: string;
+  calories?: number;
+  setIndex?: number;
+}
+
+/** The most recent logged session for one requested exercise name. */
+export interface LastUsedEntry {
+  matchedName: string;
+  date: string;
+  exact: boolean;   // false = similar-named exercise (movement-family fallback)
+  sets: LastUsedSet[];
+}
+
 export interface InjuryPreviewResult {
   addedInjuries: string[];
   removedInjuries: string[];
@@ -855,7 +885,20 @@ export interface UserDocument {
   parsedAt?:    string | null;
   pageCount?:   number | null;
   documentType: string;
+  // Form-example videos (documentType === 'form_video')
+  displayName?:     string | null;
+  matchedExercise?: string | null;
 }
+
+/** URL of a document's original file (video playback, image preview).
+ *  The endpoint requires auth — pass documentFileHeaders() with it. */
+export const documentFileUrl = (docId: string): string =>
+  `${BASE}/api/documents/${docId}/file`;
+
+export const documentFileHeaders = async (): Promise<Record<string, string>> => {
+  const token = await getAuthToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
 
 export const documentsApi = {
   list: (): Promise<UserDocument[]> =>

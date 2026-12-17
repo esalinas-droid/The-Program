@@ -2563,6 +2563,34 @@ async def get_log_entries(week: Optional[int] = None, exercise: Optional[str] = 
     docs = await db.log.find(query).sort("date", -1).limit(limit).to_list(limit)
     return [WorkoutLogEntry.from_mongo(d).model_dump(exclude={"id"}) | {"id": str(d["_id"])} for d in docs]
 
+@api_router.get("/log/last-used")
+async def get_last_used_loads(exercises: str, userId: str = Depends(get_current_user)):
+    """
+    "What did I use last time?" for a list of exercise names (comma-separated).
+
+    Program exercise names drift between sessions (variations, renames), so an
+    exact-string /log?exercise= lookup usually comes back empty — the reason
+    the Today page's "Last" row rarely showed anything. This matches on
+    normalized names first, then falls back to a similar-named exercise
+    (shared movement tokens), flagged exact=false and carrying matchedName so
+    the UI can say where the numbers came from.
+
+    Returns {requestedName: {matchedName, date, exact, sets:[...]} | null}.
+    """
+    from services import log_history as _log_history
+    requested = [e.strip() for e in (exercises or "").split(",") if e.strip()][:40]
+    if not requested:
+        return {}
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    docs = await db.log.find(
+        {**_user_or_orphan(userId), "date": {"$lt": today_str}},
+        projection={"exercise": 1, "date": 1, "weight": 1, "reps": 1, "rpe": 1,
+                    "weightUnit": 1, "elapsedTime": 1, "duration": 1, "unit": 1,
+                    "distance": 1, "distanceUnit": 1, "calories": 1, "setIndex": 1},
+    ).sort("date", -1).limit(1000).to_list(1000)
+    groups = _log_history.group_last_used(docs)
+    return _log_history.match_last_used(requested, groups)
+
 @api_router.post("/log")
 async def create_log_entry(entry: WorkoutLogCreate, userId: str = Depends(get_current_user)):
     # P2b: simple weight-and-reps guard replaces P2a is_conditioning check.
@@ -5013,20 +5041,18 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
             profile_text += "\nHISTORY_TRUNCATED: yes — you cannot see all earlier turns in this conversation; do not assert what you previously said outside the window you can see."
 
     # ── 2. Recent training log (userId-scoped only — no cross-user fallback) ──
-    log_docs = await db.log.find({"userId": userId}).sort("date", -1).limit(5).to_list(5)
-    recent_log = "No recent sessions logged."
-    if log_docs:
-        lines = [
-            (
-                f"- {d.get('date')} | {d.get('sessionType','?')} | "
-                f"{d.get('exercise')} {d.get('sets')}×{d.get('reps')} "
-                f"@{d.get('weight')}lbs RPE{d.get('rpe')}"
-                + (f" | reps_in_tank={d.get('reps_in_tank')}" if d.get('reps_in_tank') is not None else "")
-                + (f" | note: \"{d.get('notes')}\"" if d.get('notes') else "")
-            )
-            for d in log_docs
-        ]
-        recent_log = "\n".join(lines)
+    # Last ~10 training DAYS, grouped per date and exercise. The old window was
+    # the 5 most recent log ROWS — i.e. a handful of today's sets — so the
+    # coach could never answer "what did I use last week?".
+    from services import log_history as _log_history
+    log_docs = await db.log.find(
+        {"userId": userId},
+        projection={"exercise": 1, "date": 1, "sessionType": 1, "weight": 1,
+                    "reps": 1, "rpe": 1, "weightUnit": 1, "elapsedTime": 1,
+                    "duration": 1, "unit": 1, "distance": 1, "distanceUnit": 1,
+                    "calories": 1, "setIndex": 1},
+    ).sort("date", -1).limit(400).to_list(400)
+    recent_log = _log_history.format_recent_sessions(log_docs)
 
     # ── 2c. Athlete's session notes — today + last ~10 logged days (≤500 tok) ──
     notes_context = ""
