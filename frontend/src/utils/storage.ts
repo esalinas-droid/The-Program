@@ -61,11 +61,13 @@ export async function clearAthleteLocalState(): Promise<void> {
       'today_logged_sets',
       'today_added_sets',
       'today_finished_date',
+      'tracker_finished_date',
       'today_field_overrides',
       'today_added_exercises',
       'today_skipped_exercises',
       'today_swaps',
       'today_pending_invalidation',
+      'today_workout_timer',
     ]);
   } catch (e) { console.error('clearAthleteLocalState error', e); }
 }

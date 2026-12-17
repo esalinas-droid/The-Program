@@ -57,6 +57,43 @@ function getBlockInfo(currentWeek: number) {
   const blockNum   = DELOAD_WEEKS.indexOf(blockEnd) + 1;
   return { blockNum, blockEnd, blockStart: prevDeload + 1, progress: weekInBlk / blockLen, weekInBlk, blockLen };
 }
+
+/**
+ * Block info derived from the athlete's ACTUAL plan (phases → blocks → weeks),
+ * so block counts and names agree with Roadmap and Today. Returns null when no
+ * plan is loaded; callers fall back to the legacy fixed-13-block layout then.
+ */
+function getPlanBlockInfo(currentWeek: number, yearPlan: any) {
+  const phases = yearPlan?.phases;
+  if (!Array.isArray(phases) || phases.length === 0) return null;
+  let total = 0;
+  let found: any = null;
+  for (const ph of phases) {
+    for (const blk of (ph.blocks || [])) {
+      total += 1;
+      const weekNums = (blk.weeks || [])
+        .map((w: any) => Number(w.weekNumber))
+        .filter((n: number) => Number.isFinite(n) && n > 0);
+      if (weekNums.length === 0) continue;
+      const start = Math.min(...weekNums);
+      const end   = Math.max(...weekNums);
+      if (!found && currentWeek >= start && currentWeek <= end) {
+        found = {
+          blockNum:   total,
+          blockStart: start,
+          blockEnd:   end,
+          blockLen:   end - start + 1,
+          weekInBlk:  currentWeek - start + 1,
+          progress:   (currentWeek - start + 1) / (end - start + 1),
+          blockName:  blk.blockName || '',
+          phaseName:  ph.phaseName || '',
+        };
+      }
+    }
+  }
+  if (!found || total === 0) return null;
+  return { ...found, totalBlocks: total };
+}
 function mapSessionLabel(raw: string): string {
   const MAP: Record<string, string> = {
     'Max Effort Upper': 'Heavy Upper', 'Max Effort Lower': 'Heavy Lower',
@@ -435,7 +472,11 @@ export default function TrackScreen() {
   }, [bwData, bwRange]);
 
   const currentBW = useMemo(() => bwChartData.length ? bwChartData[bwChartData.length - 1].y : (profile?.currentBodyweight ?? null), [bwChartData, profile]);
-  const blockInfo  = useMemo(() => getBlockInfo(profile?.currentWeek ?? 1), [profile]);
+  const blockInfo  = useMemo(() => {
+    const w = profile?.currentWeek ?? 1;
+    return getPlanBlockInfo(w, yearPlan)
+      ?? { ...getBlockInfo(w), totalBlocks: 13, blockName: '', phaseName: '' };
+  }, [profile, yearPlan]);
   const trendColor = useMemo(() => {
     if (!painData?.trend) return AMBER;
     if (painData.trend === 'decreasing') return TEAL;
@@ -695,9 +736,9 @@ export default function TrackScreen() {
 
   const BlockProgressSection = ({ compact }: { compact?: boolean }) => (
     <View style={s.card}>
-      {!compact && <SectionHeader icon="flag-checkered" title="Block Progress" subtitle={`BLOCK ${blockInfo.blockNum} OF 13`} />}
+      {!compact && <SectionHeader icon="flag-checkered" title="Block Progress" subtitle={`BLOCK ${blockInfo.blockNum} OF ${blockInfo.totalBlocks}`} />}
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <Text style={s.blkLabel}>Block {blockInfo.blockNum}</Text>
+        <Text style={s.blkLabel}>{(blockInfo as any).blockName || `Block ${blockInfo.blockNum}`}</Text>
         <Text style={[s.blkLabel, { color: GOLD, fontWeight: '700' }]}>{Math.round(blockInfo.progress * 100)}% complete</Text>
       </View>
       <View style={s.blkBarTrack}>
@@ -729,7 +770,7 @@ export default function TrackScreen() {
           </View>
           <View style={s.statPill}>
             <Text style={s.statPillLbl}>AVG EFFORT</Text>
-            <Text style={s.statPillVal}>{overview?.avgRPE ?? '—'}</Text>
+            <Text style={s.statPillVal}>{overview?.avgRPE ? overview.avgRPE : '—'}</Text>
           </View>
           <View style={[s.statPill, { borderColor: (overallCompliance >= 80 ? TEAL : overallCompliance >= 60 ? AMBER : RED) + '40' }]}>
             <Text style={s.statPillLbl}>COMPLIANCE</Text>
@@ -1105,7 +1146,7 @@ export default function TrackScreen() {
   const ProgramTab = () => (
     <>
       <Animated.View style={[s.section, fade(2)]}>
-        <SectionHeader icon="flag-checkered" title="Block Progress" subtitle={`BLOCK ${blockInfo.blockNum} OF 13`} />
+        <SectionHeader icon="flag-checkered" title="Block Progress" subtitle={`BLOCK ${blockInfo.blockNum} OF ${blockInfo.totalBlocks}`} />
         <View style={s.blkStatRow}>
           <View>
             <Text style={s.blkStatLabel}>Current Week</Text>

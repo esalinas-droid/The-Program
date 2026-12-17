@@ -47,6 +47,23 @@ async def check_missed_two_sessions(db: Any, userId: str, profile: dict) -> tupl
     if not expected_dates:
         return False, {}
 
+    # Never count days from before the program started — a plan built on
+    # Thursday must not mark Mon/Tue of that same week as missed.
+    start_str = str(profile.get("programStartDate") or "")[:10]
+    if not start_str:
+        try:
+            plan_doc = await db.saved_plans.find_one(
+                {"userId": userId, "status": "active"},
+                projection={"startDate": 1},
+            ) or {}
+            start_str = str(plan_doc.get("startDate") or "")[:10]
+        except Exception:
+            start_str = ""
+    if start_str:
+        expected_dates = {d for d in expected_dates if d >= start_str}
+        if not expected_dates:
+            return False, {}
+
     # Dates where user actually logged something
     logged = set(await db.log.distinct(
         "date",
