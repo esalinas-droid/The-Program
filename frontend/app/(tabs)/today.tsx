@@ -2391,7 +2391,7 @@ function ExerciseCard({
     onCustom: () => void;
   };
   adjustActive?: boolean;
-  previousData?: Record<string, {weight: number; reps: number; date: string}[]>;
+  previousData?: Record<string, {weight: number; reps: number; date: string; weightUnit?: string; elapsedTime?: number; name?: string; exact?: boolean}[]>;
   prExercises?: Set<string>;
   onKebab?: () => void;
   onMoveUp?: () => void;
@@ -2684,11 +2684,16 @@ function ExerciseCard({
           {previousData?.[exercise.name]?.length ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#1A1A1E', marginBottom: 4 }}>
               <MaterialCommunityIcons name="history" size={12} color="#555" />
-              <Text style={{ fontSize: 11, color: '#555' }}>
-                Last ({previousData?.[exercise.name]?.[0]?.date?.slice(5)?.replace('-', '/')}):
+              <Text style={{ fontSize: 11, color: '#555', flexShrink: 1 }} numberOfLines={1}>
+                Last ({previousData?.[exercise.name]?.[0]?.date?.slice(5)?.replace('-', '/')}
+                {previousData?.[exercise.name]?.[0]?.exact === false ? ` · ${previousData?.[exercise.name]?.[0]?.name}` : ''}):
               </Text>
-              <Text style={{ fontSize: 11, color: '#888', fontWeight: '600' }}>
-                {previousData?.[exercise.name]?.map(s => `${s.weight}×${s.reps}`).join(' · ')}
+              <Text style={{ fontSize: 11, color: '#888', fontWeight: '600', flexShrink: 1 }} numberOfLines={1}>
+                {previousData?.[exercise.name]?.map(s =>
+                  s.weight ? `${s.weight}${(s.weightUnit || '').toLowerCase() === 'kg' ? 'kg' : ''}×${s.reps}`
+                  : s.elapsedTime ? `${s.elapsedTime}s`
+                  : s.reps ? `${s.reps} reps` : '✓'
+                ).join(' · ')}
               </Text>
             </View>
           ) : exercise.lastSession !== '—' ? (
@@ -3473,7 +3478,7 @@ export default function TodayScreen() {
   const [painAlert, setPainAlert]           = useState<string | null>(null);
 
   // ── Gamification state ───────────────────────────────────────────────────────
-  const [previousData, setPreviousData] = useState<Record<string, {weight: number; reps: number; date: string; weightUnit?: string}[]>>({});
+  const [previousData, setPreviousData] = useState<Record<string, {weight: number; reps: number; date: string; weightUnit?: string; elapsedTime?: number; name?: string; exact?: boolean}[]>>({});
   const [prCelebration, setPrCelebration] = useState<any>(null);
   const [prExercises, setPrExercises]     = useState<Set<string>>(new Set());
   const [showSessionComplete, setShowSessionComplete] = useState(false);
@@ -3494,25 +3499,29 @@ export default function TodayScreen() {
 
   // ── Previous workout data fetch ──────────────────────────────────────────────
   const fetchPreviousData = useCallback(async (exerciseNames: string[]) => {
-    const prevMap: Record<string, {weight: number; reps: number; date: string; weightUnit?: string}[]> = {};
-    const todayStr = getLocalDateString();
-    for (const name of exerciseNames) {
-      try {
-        const logs = await logApi.list({ exercise: name });
-        const entries = (Array.isArray(logs) ? logs : (logs?.logs || []))
-          .filter((e: any) => e.date < todayStr);
-        if (entries.length > 0) {
-          const lastDate = entries[0].date;
-          const lastSession = entries.filter((e: any) => e.date === lastDate);
-          prevMap[name] = lastSession.map((e: any) => ({
-            weight: parseFloat(e.weight) || 0,
-            reps:   parseInt(String(e.reps)) || 0,
-            date:   e.date,
-            weightUnit: e.weightUnit || undefined,   // P4: carry unit for normalized e1RM
+    // One batched call. The server matches on normalized names and falls back
+    // to a similar-named exercise (same movement family) when the program has
+    // renamed the exercise since last time — the old per-name exact-match
+    // lookup returned nothing as soon as a name changed, so "Last:" was
+    // almost always missing.
+    const prevMap: Record<string, {weight: number; reps: number; date: string; weightUnit?: string; elapsedTime?: number; name?: string; exact?: boolean}[]> = {};
+    try {
+      const res = await logApi.lastUsed(exerciseNames);
+      for (const name of exerciseNames) {
+        const entry = res?.[name];
+        if (entry?.sets?.length) {
+          prevMap[name] = entry.sets.map(s => ({
+            weight: Number(s.weight) || 0,
+            reps:   Number(s.reps)   || 0,
+            date:   entry.date,
+            weightUnit: s.weightUnit || undefined,   // P4: carry unit for normalized e1RM
+            ...(s.elapsedTime != null ? { elapsedTime: s.elapsedTime } : {}),
+            name:  entry.matchedName,
+            exact: entry.exact,
           }));
         }
-      } catch { /* Non-critical */ }
-    }
+      }
+    } catch { /* Non-critical */ }
     setPreviousData(prevMap);
   }, []);
 
@@ -3529,8 +3538,10 @@ export default function TodayScreen() {
 
     let historicalBest = 0;
 
-    // 1. Check previousData (prior days, from local state)
-    const prevEntries = previousData?.[exerciseName] || [];
+    // 1. Check previousData (prior days, from local state).
+    // Fuzzy-matched entries (exact === false) come from a similar-named
+    // exercise, not this one — they must not anchor PR comparisons.
+    const prevEntries = (previousData?.[exerciseName] || []).filter(s => s.exact !== false);
     const prevBestE1rm = prevEntries.reduce((mx, s) => {
       const wLbs = toLbs(s.weight, s.weightUnit);    // P4: normalize stored unit
       const prev = wLbs * (1 + s.reps / 30);
