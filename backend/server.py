@@ -1810,9 +1810,19 @@ async def apply_load_suggestion(body: ApplySuggestionBody, userId: str = Depends
 
 
 @api_router.get("/plan/session/today")
-async def get_today_session_mongo(userId: str = Depends(get_current_user)):
-    """Get today's session — auto-loads plan from MongoDB if not in memory."""
+async def get_today_session_mongo(client_date: str = None, userId: str = Depends(get_current_user)):
+    """Get today's session — auto-loads plan from MongoDB if not in memory.
+
+    client_date (YYYY-MM-DD, optional) is the athlete's local date. The server
+    clock is UTC, which is already tomorrow for a US athlete every evening —
+    without this, evenings serve the next day's session."""
     from models.schemas import PhaseStatus as _PhaseStatus, SessionStatus as _SessionStatus
+    _client_now = None
+    try:
+        if client_date:
+            _client_now = datetime.strptime(client_date[:10], "%Y-%m-%d")
+    except Exception:
+        _client_now = None  # malformed — fall back to server time
     # Free-training mode: no scheduled sessions
     _profile_doc = await db.profile.find_one({"userId": userId})
     if _profile_doc and _profile_doc.get("training_mode") == "free":
@@ -1822,7 +1832,7 @@ async def get_today_session_mongo(userId: str = Depends(get_current_user)):
     if not plan:
         raise HTTPException(status_code=404, detail="No plan found.")
 
-    today_day = datetime.now().weekday() + 1  # 1=Mon … 7=Sun
+    today_day = (_client_now or datetime.now()).weekday() + 1  # 1=Mon … 7=Sun
     # Updated to new session terminology — legacy names kept for fallback
     TRAINING_CALENDAR = {
         1: "Heavy Lower",  2: "Heavy Upper",
@@ -1834,7 +1844,7 @@ async def get_today_session_mongo(userId: str = Depends(get_current_user)):
     }
     # Calculate current week from plan start date
     plan_start = getattr(plan, "planStartDate", None) or getattr(plan, "startDate", None) or ""
-    current_week_num = _calculate_current_week(str(plan_start)) if plan_start else 1
+    current_week_num = _calculate_current_week(str(plan_start), client_date) if plan_start else 1
 
     # Fetch user goal for boxing filter (BUG 5)
     profile = await db.profile.find_one({"userId": userId})
@@ -1869,7 +1879,7 @@ async def get_today_session_mongo(userId: str = Depends(get_current_user)):
         return result
 
     # ── Check calendar overrides — respect moved sessions (ISSUE 5) ──────────────
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = (_client_now or datetime.now()).strftime("%Y-%m-%d")
 
     # Was a session MOVED TO today from another date?
     moved_to_today = await db.calendar_overrides.find_one({"userId": userId, "newDate": today_str})
@@ -6544,12 +6554,16 @@ async def _save_plan_to_db(plan, uid: str = None) -> None:
         logger.warning(f"Failed to persist plan to MongoDB: {e}")
 
 
-def _calculate_current_week(plan_start_date: str) -> int:
-    """Calculate current training week number from plan start date."""
+def _calculate_current_week(plan_start_date: str, ref_date: str = None) -> int:
+    """Calculate current training week number from plan start date.
+
+    ref_date (YYYY-MM-DD) is the athlete's local date when the client sends
+    one; the server clock runs on UTC, which is already 'tomorrow' for a US
+    athlete every evening."""
     try:
         from datetime import datetime as _dt
         start = _dt.strptime(plan_start_date[:10], "%Y-%m-%d")
-        today = _dt.now()
+        today = _dt.strptime(ref_date[:10], "%Y-%m-%d") if ref_date else _dt.now()
         delta = (today - start).days
         return max(1, (delta // 7) + 1)
     except Exception:
@@ -6559,8 +6573,27 @@ def _calculate_current_week(plan_start_date: str) -> int:
 async def _ensure_plan_loaded(uid: str = None) -> bool:
     """Load plan from MongoDB (saved_plans first, then regenerate) if not in memory."""
     user_id = uid or _PROG_USER
-    if _prog_store["plans"].get(user_id):
-        return True
+    cached = _prog_store["plans"].get(user_id)
+    if cached:
+        # The cache is per-process. Another worker may have activated a
+        # different plan since this one was cached (plan import, program
+        # switch), and its eviction never reaches this process — serving the
+        # cache blind makes refreshes flip between old and new plan depending
+        # on which worker answers. Verify the cached plan is still the active
+        # one; on mismatch, drop it and reload below.
+        try:
+            active_head = await db.saved_plans.find_one(
+                {"userId": user_id, "status": "active"},
+                projection={"planId": 1},
+                sort=[("generatedAt", -1)],
+            )
+        except Exception:
+            return True  # DB hiccup — serving the cache beats failing
+        if active_head is None or active_head.get("planId") == getattr(cached, "planId", None):
+            # No active plan in Mongo means the cache is the only copy
+            # (persist failed) — keep it rather than regenerate on every call.
+            return True
+        _prog_store["plans"].pop(user_id, None)
 
     # ── 1. Try loading the active plan from MongoDB ────────────────────────
     try:
