@@ -7820,6 +7820,36 @@ _INTAKE_LIFT_MAP = {
     "Overhead Press (Barbell)": "ohp",
 }
 
+# Specialty lifts the intake doesn't ask about, estimated from the closest
+# barbell lift so goal defaults (strongman, olympic/athletic) don't sit at
+# zero. Ratios follow the plan generator's conservative event fallbacks
+# (plan_generator._EVENT_FALLBACK_RATIO uses log_press = 0.75 × bench).
+# Estimates only — the athlete's first logged set replaces them, and a
+# logged best is never overwritten.
+_INTAKE_LIFT_ESTIMATES = {
+    "SSB Box Squat":        ("squat",    0.90),
+    "Log Clean and Press":  ("bench",    0.75),
+    "Axle Clean and Press": ("ohp",      0.95),
+    "Axle Deadlift":        ("deadlift", 0.95),
+    "Push Press":           ("ohp",      1.10),
+    "Front Squat":          ("squat",    0.80),
+}
+
+
+def _intake_seed_values(base_prs: dict) -> dict:
+    """exercise name -> seed weight, from direct intake lifts first, then
+    the ratio estimates for specialty lifts."""
+    out = {}
+    for name, key in _INTAKE_LIFT_MAP.items():
+        w = base_prs.get(key)
+        if w:
+            out[name] = w
+    for name, (key, ratio) in _INTAKE_LIFT_ESTIMATES.items():
+        w = base_prs.get(key)
+        if w and name not in out:
+            out[name] = round(w * ratio)
+    return out
+
 
 async def _create_default_tracked_lifts(user_id: str, goal: str, database, base_prs: dict = None) -> None:
     """Create default tracked lifts based on user goal during onboarding,
@@ -7835,10 +7865,7 @@ async def _create_default_tracked_lifts(user_id: str, goal: str, database, base_
     existing = await database.tracked_lifts.count_documents({"userId": user_id})
     if existing > 0:
         if base_prs:
-            for name, key in _INTAKE_LIFT_MAP.items():
-                w = base_prs.get(key)
-                if not w:
-                    continue
+            for name, w in _intake_seed_values(base_prs).items():
                 await database.tracked_lifts.update_one(
                     {"userId": user_id, "exercise": name,
                      "bestE1rm": {"$in": [0, 0.0, None]}},
@@ -7904,8 +7931,10 @@ async def _create_default_tracked_lifts(user_id: str, goal: str, database, base_
             {"exercise": "Overhead Press", "category": "Powerlifting"},
         ],
     }
+    _seed_map = _intake_seed_values(base_prs)
+
     def _seed_fields(exercise_name: str) -> dict:
-        w = base_prs.get(_INTAKE_LIFT_MAP.get(exercise_name, ""), 0)
+        w = _seed_map.get(exercise_name, 0)
         if w:
             return {"bestWeight": w, "bestReps": 1, "bestE1rm": w,
                     "lastDate": today_str, "source": "intake"}

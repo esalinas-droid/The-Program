@@ -69,6 +69,8 @@ EXERCISE_DB = {
     "Reverse Hyper": {"pattern": "Hinge", "muscles": ["Glutes", "Lower Back"], "equipment": "Reverse Hyper Machine", "cues": ["Controlled swing", "Squeeze at top"]},
     "Back Extension": {"pattern": "Hinge", "muscles": ["Lower Back", "Glutes", "Hamstrings"], "equipment": "Bench", "cues": ["Hinge at the hips", "Squeeze glutes at top", "No lumbar hyperextension"]},
     "Walking Lunge": {"pattern": "Squat", "muscles": ["Quads", "Glutes", "Conditioning"], "equipment": "Bodyweight / Dumbbells", "cues": ["Long steps", "Knee tracks over toes", "Stay tall"]},
+    "Rear Delt Raise": {"pattern": "Pull", "muscles": ["Rear Delts", "Upper Back"], "equipment": "Dumbbells", "cues": ["Light weight, high reps", "Lead with the elbows", "No swinging"]},
+    "Goblet Squat": {"pattern": "Squat", "muscles": ["Quads", "Core"], "equipment": "Dumbbells", "cues": ["Elbows inside knees", "Chest up"]},
     "Bulgarian Split Squat": {"pattern": "Squat", "muscles": ["Quads", "Glutes"], "equipment": "Dumbbells", "cues": ["Front knee over toes", "Upright torso"]},
     "Ab Wheel": {"pattern": "Core", "muscles": ["Abs", "Core"], "equipment": "Ab Wheel", "cues": ["Brace hard", "Don't hyperextend"]},
     "Sled Push": {"pattern": "Carry", "muscles": ["Quads", "Conditioning"], "equipment": "Sled", "cues": ["Low handle", "Drive through legs"]},
@@ -266,20 +268,24 @@ def _has_equip(equipment: List[str], key: str) -> bool:
 # the athlete doesn't have the gear. Strongman event gear (log, axle, yoke,
 # stones, sandbag, farmer handles) is already gated at each call site.
 _SPECIALTY_GEAR = {
-    "SSB Squat":     "ssb",
-    "GHR":           "ghr",
-    "Reverse Hyper": "reverse hyper",
-    "Sled Push":     "sled",
-    "Sled Drag":     "sled",
-    "Belt Squat":    "belt squat",
+    "SSB Squat":          "ssb",
+    "GHR":                "ghr",
+    "Reverse Hyper":      "reverse hyper",
+    "Sled Push":          "sled",
+    "Sled Drag":          "sled",
+    "Backward Sled Drag": "sled",
+    "Belt Squat":         "belt squat",
+    "Band Pull-Apart":    "band",
 }
 _SPECIALTY_SUBS = {
-    "SSB Squat":     "Box Squat",
-    "GHR":           "Back Extension",
-    "Reverse Hyper": "Back Extension",
-    "Sled Push":     "Walking Lunge",
-    "Sled Drag":     "Walking Lunge",
-    "Belt Squat":    "Goblet Squat",
+    "SSB Squat":          "Box Squat",
+    "GHR":                "Back Extension",
+    "Reverse Hyper":      "Back Extension",
+    "Sled Push":          "Walking Lunge",
+    "Sled Drag":          "Walking Lunge",
+    "Backward Sled Drag": "Walking Lunge",
+    "Belt Squat":         "Goblet Squat",
+    "Band Pull-Apart":    "Rear Delt Raise",
 }
 
 
@@ -2253,8 +2259,52 @@ def generate_plan(intake: IntakeRequest, plan_id: Optional[str] = None) -> Annua
         status="active",
     )
 
+    _apply_gear_sweep(plan, (intake.specialtyEquipment or []) + (intake.gym or []))
     _RNG = None  # reset so unrelated _id() calls stay random
     return plan
+
+
+def _apply_gear_sweep(plan: "AnnualPlan", equipment: List[str]) -> None:
+    """Final plan-wide specialty-gear pass.
+
+    Individual builders gate their own picks, but injury swaps, prehab
+    accessories and the strongman conditioning days insert names directly
+    (Band Pull-Apart, Sled Push, Backward Sled Drag, GHR via _safe_substitute),
+    so one last sweep substitutes anything the athlete lacks gear for and
+    strips band/chain load cues when there are no bands or chains to hang.
+    """
+    has_bands  = _has_equip(equipment, "band")
+    has_chains = _has_equip(equipment, "chain")
+
+    def _strip(text: str) -> str:
+        if not text:
+            return text
+        out = text
+        if not has_bands and not has_chains:
+            out = out.replace(" + bands/chains", "").replace("+ bands/chains", "")
+        if not has_bands:
+            out = out.replace(" + bands", "").replace("+ bands", "")
+        if not has_chains:
+            out = out.replace(" + chains", "").replace("+ chains", "")
+        return out
+
+    for phase in (plan.phases or []):
+        for block in (phase.blocks or []):
+            for week in (block.weeks or []):
+                for session in (week.sessions or []):
+                    for ex in (session.exercises or []):
+                        sub = _with_gear(ex.name, equipment)
+                        if sub != ex.name:
+                            ex.name = sub
+                            new_cues = EXERCISE_DB.get(sub, {}).get("cues")
+                            if new_cues:
+                                ex.cues = list(new_cues)
+                        if ex.cues:
+                            ex.cues = [_strip(c) for c in ex.cues]
+                        if ex.prescription:
+                            ex.prescription = _strip(ex.prescription)
+                        if ex.notes:
+                            ex.notes = _strip(ex.notes)
 
 
 def _get_risk_areas(injuries: List[str]) -> List[str]:
