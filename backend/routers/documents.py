@@ -646,6 +646,8 @@ async def build_plan_from_document(
         )
 
     except Exception as exc:
+        from services.claude_client import ClaudeTruncated
+
         logger.error("[BUILD PLAN] user=%s doc=%s error=%s", userId, doc_id, exc)
         await log_extraction(
             db              = db,
@@ -658,6 +660,16 @@ async def build_plan_from_document(
             success         = False,
             skeleton_mode   = False,
         )
+        if isinstance(exc, ClaudeTruncated):
+            # Retrying truncates identically, so don't invite a retry.
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "This program is too long to convert in one pass. "
+                    "Split the document into smaller parts (for example one "
+                    "phase or block per file) and import each part separately."
+                ),
+            )
         raise HTTPException(
             status_code=500,
             detail=f"Plan extraction failed: {str(exc)[:300]}",
