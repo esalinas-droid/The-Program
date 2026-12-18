@@ -304,6 +304,7 @@ export default function AuthScreen() {
         {/* Logo */}
         <View style={s.logoArea}>
           <Image
+            accessibilityLabel="The Program logo"
             source={require('../assets/logo-full.png')}
             resizeMode="contain"
             style={{ width: 180, height: 140, alignSelf: 'center', marginBottom: 8 }}
@@ -391,6 +392,7 @@ export default function AuthScreen() {
 
         <View style={s.logoArea}>
           <Image
+            accessibilityLabel="The Program logo"
             source={require('../assets/logo-full.png')}
             resizeMode="contain"
             style={{ width: 140, height: 110, alignSelf: 'center', marginBottom: 8 }}
