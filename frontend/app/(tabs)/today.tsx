@@ -5042,9 +5042,10 @@ export default function TodayScreen() {
 
   // Session header values
   const block        = getBlock(week);
-  // Prefer the REAL phase name from the athlete's plan (what Roadmap shows);
-  // the hardcoded 7-block labels are only a fallback for plan-less sessions.
-  const blockLabel   = (((apiSession as any)?.phase as string) || BLOCK_LABELS[block] || `BLOCK ${block}`).toUpperCase();
+  // Prefer the plan's block name ("Intro Phase — Block 1"), which is what the
+  // Track tab and Current Block show, then the phase name, then the hardcoded
+  // 7-block labels for plan-less sessions.
+  const blockLabel   = (((apiSession as any)?.block as string) || ((apiSession as any)?.phase as string) || BLOCK_LABELS[block] || `BLOCK ${block}`).toUpperCase();
   const dayNum       = DAY_NUM[todayName] || 1;
   const sessionType  = apiSession?.session?.sessionType || todaySession?.sessionType || 'Heavy Upper';
   const sessionObj   = SESSION_OBJECTIVES[sessionType] || todaySession?.intentRPETarget || '';
@@ -5177,11 +5178,12 @@ export default function TodayScreen() {
         const payloadCalories = hasCal
           ? (parseFloat((currentVals as any)?.calories ?? '') || undefined)
           : undefined;
-        // Use entered RPE; fall back to 7 only when the field exists but is
-        // blank. An exercise with NO RPE field (planks, carries, cardio) logs
-        // rpe 0 = "not entered", so averages never show an effort nobody gave.
+        // rpe 0 = "not entered" — both when the exercise has no RPE field
+        // (planks, carries, cardio) AND when the field was left blank. Never
+        // invent a 7 the athlete didn't give: averages and the coach read 0
+        // as unrated.
         const payloadRpe = hasRpe
-          ? (parseFloat((currentVals as any)?.rpe ?? '') || 7)
+          ? (parseFloat((currentVals as any)?.rpe ?? '') || 0)
           : 0;
 
         // Derive prescriptionType for analytics (informational — not used for e1RM)
@@ -5428,7 +5430,7 @@ export default function TodayScreen() {
       sets:       1,
       weight:     flags.hasWeight ? (parseFloat((vals as any)?.weight ?? '') || 0) : 0,
       reps:       flags.hasReps   ? (parseInt((vals as any)?.reps     ?? '') || 0) : 0,
-      rpe:        flags.hasRpe    ? (parseFloat((vals as any)?.rpe    ?? '') || 7) : 0, // 0 = no RPE field on this exercise
+      rpe:        flags.hasRpe    ? (parseFloat((vals as any)?.rpe    ?? '') || 0) : 0, // 0 = not entered (blank field or no RPE field)
       pain:       0,
       completed:  'yes',
       category:   ex?.category,
@@ -6319,7 +6321,7 @@ export default function TodayScreen() {
     const setWeightUnit     = (currentVals as any)?.weightUnit || (profileUnits === 'kgs' ? 'kg' : 'lb');
     const payloadWeight     = hasWeight ? (parseFloat((currentVals as any)?.weight     ?? '') || 0) : 0;
     const payloadReps       = hasReps   ? (parseInt((currentVals as any)?.reps         ?? '') || 0) : 0;
-    const payloadRpe        = hasRpe    ? (parseFloat((currentVals as any)?.rpe        ?? '') || 7) : 0; // 0 = no RPE field
+    const payloadRpe        = hasRpe    ? (parseFloat((currentVals as any)?.rpe        ?? '') || 0) : 0; // 0 = not entered (blank field or no RPE field)
     const payloadElapsed    = hasTime   ? (parseFloat((currentVals as any)?.timeElapsed ?? '') || undefined) : undefined;
     const payloadDistance   = hasDist   ? (parseFloat((currentVals as any)?.distance   ?? '') || undefined) : undefined;
     const payloadCalories   = hasCal    ? (parseFloat((currentVals as any)?.calories   ?? '') || undefined) : undefined;

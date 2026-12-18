@@ -9,7 +9,7 @@ import {
   TextInput, KeyboardAvoidingView, Platform,
   Alert, ActivityIndicator, Animated, Modal, Pressable,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, useNavigation } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, SPACING, FONTS, RADIUS } from '../src/constants/theme';
@@ -1031,13 +1031,37 @@ export default function TrackerSessionScreen() {
     0,
   );
 
+  // Swipe-back and the Android hardware back bypass the header handlers, so
+  // the navigation-level beforeRemove guard is the net that catches EVERY way
+  // off this screen. leaveConfirmedRef marks an exit the athlete already
+  // confirmed (or a clean one), so they're never prompted twice.
+  const navigation = useNavigation();
+  const uncommittedRef = useRef(0);
+  uncommittedRef.current = uncommittedCount;
+  const leaveConfirmedRef = useRef(false);
+  useEffect(() => {
+    const unsub = (navigation as any).addListener('beforeRemove', (e: any) => {
+      if (leaveConfirmedRef.current || uncommittedRef.current === 0) return;
+      e.preventDefault();
+      confirmLeave(
+        'Leave without saving?',
+        `${uncommittedRef.current} set(s) have values but were never checked off, so they are NOT saved. Tap the check on each set to save it, or leave and lose them.`,
+        () => {
+          leaveConfirmedRef.current = true;
+          (navigation as any).dispatch(e.data.action);
+        },
+      );
+    });
+    return unsub;
+  }, [navigation]);
+
   /** Finish: committed sets already in DB — warn if typed sets were never saved. */
   const handleFinish = () => {
     if (uncommittedCount > 0) {
       confirmLeave(
         'Unsaved sets',
         `${uncommittedCount} set(s) have values but were never checked off, so they are NOT saved. Tap the check on each set to save it, or leave and lose them.`,
-        () => router.back(),
+        () => { leaveConfirmedRef.current = true; router.back(); },
       );
       return;
     }
@@ -1050,7 +1074,7 @@ export default function TrackerSessionScreen() {
       confirmLeave(
         'Leave without saving?',
         `${uncommittedCount} set(s) have values but were never checked off, so they are NOT saved. Tap the check on each set to save it, or leave and lose them.`,
-        () => router.back(),
+        () => { leaveConfirmedRef.current = true; router.back(); },
       );
       return;
     }

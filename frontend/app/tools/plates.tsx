@@ -56,6 +56,8 @@ export default function PlateLoaderScreen() {
     setUnit(u);
     setCounts({});
     setCustomBar('');
+    setTarget('');
+    setTargetNote(null);
   };
 
   const addPlate = (p: number) => {
@@ -72,6 +74,34 @@ export default function PlateLoaderScreen() {
       else next[k] = n;
       return next;
     });
+  };
+
+  // ── Target weight → plates ──────────────────────────────────────────────────
+  // Type the weight you want and the loader picks the plates per side
+  // (greedy, biggest first). Editing plates by hand afterwards still works.
+  const [target, setTarget] = useState('');
+  const [targetNote, setTargetNote] = useState<string | null>(null);
+
+  const loadFromTarget = (raw: string, barW: number = barWeight) => {
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    setTarget(cleaned);
+    const t = parseFloat(cleaned);
+    if (!cleaned || isNaN(t) || t <= 0) { setTargetNote(null); return; }
+    if (t < barW) {
+      setCounts({});
+      setTargetNote(`Below the bar's ${fmt(barW)} ${unit} — the empty bar is the minimum.`);
+      return;
+    }
+    let remain = (t - barW) / 2;
+    const next: Record<string, number> = {};
+    for (const p of PLATES[unit]) {
+      const n = Math.floor((remain + 1e-9) / p);
+      if (n > 0) { next[String(p)] = n; remain -= n * p; }
+    }
+    setCounts(next);
+    setTargetNote(remain > 0.01
+      ? `Closest with standard plates: ${fmt(t - remain * 2)} ${unit} (${fmt(remain * 2)} ${unit} short)`
+      : null);
   };
 
   // Plates loaded on one side, biggest first, one entry per plate (for the bar graphic)
@@ -166,6 +196,23 @@ export default function PlateLoaderScreen() {
           </View>
         )}
 
+        {/* Target weight — type it and the loader picks the plates */}
+        <Text style={s.sectionLabel}>TARGET WEIGHT — WE PICK THE PLATES</Text>
+        <View style={s.customRow}>
+          <TextInput
+            testID="target-weight-input"
+            style={s.customInput}
+            value={target}
+            onChangeText={v => loadFromTarget(v)}
+            keyboardType="decimal-pad"
+            placeholder={`e.g. ${unit === 'kg' ? '100' : '225'}`}
+            placeholderTextColor={COLORS.text.muted}
+            accessibilityLabel="Target weight"
+          />
+          <Text style={s.customLabel}>{unit}</Text>
+        </View>
+        {targetNote && <Text style={s.targetNote}>{targetNote}</Text>}
+
         {/* Plate buttons */}
         <View style={s.platesHeaderRow}>
           <Text style={s.sectionLabel}>PLATES — TAP TO ADD (PER SIDE)</Text>
@@ -208,8 +255,8 @@ export default function PlateLoaderScreen() {
         </View>
 
         <Text style={s.hint}>
-          Working backwards from a target weight instead? The lbs / kg converter has a plate-math
-          mode that tells you which plates to load.
+          Tap plates to build a load by hand, or type a target weight above and the loader
+          fills in the plates per side for you.
         </Text>
       </ScrollView>
     </SafeAreaView>
@@ -286,5 +333,6 @@ const s = StyleSheet.create({
   countText: { fontSize: FONTS.sizes.sm, color: COLORS.text.secondary, fontWeight: FONTS.weights.semibold },
   countTextEmpty: { fontSize: FONTS.sizes.sm },
 
+  targetNote: { fontSize: FONTS.sizes.xs, color: COLORS.accent, marginHorizontal: SPACING.lg, marginTop: 6 },
   hint: { fontSize: FONTS.sizes.xs, color: COLORS.text.muted, marginHorizontal: SPACING.lg, marginTop: SPACING.xl, lineHeight: 16 },
 });

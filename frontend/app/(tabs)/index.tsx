@@ -11,6 +11,7 @@ import { getProfile, saveProfile } from '../../src/utils/storage';
 import { getStoredUser } from '../../src/utils/auth';
 import { toLocalDateString, getLocalDateString } from '../../src/utils/dateHelpers';
 import { logApi, prApi, programApi, painReportApi, readinessApi, weeklyReviewApi, deloadApi, competitionApi, rotationApi, liftsApi, streakApi, badgesApi, questApi, calendarApi, api, profileApi } from '../../src/utils/api';
+import { getPlanBlockInfo } from '../../src/utils/planBlocks';
 import { getTodaySession, getTodayDayName } from '../../src/data/programData';
 import { getTodayOverrides, applyOverridesToSession } from '../../src/utils/todayOverrides';
 import { getBlock, getBlockName, getPhase, isDeloadWeek } from '../../src/utils/calculations';
@@ -125,6 +126,7 @@ export default function Dashboard() {
   // will actually see when they open Today.
   const [effectiveExercises, setEffectiveExercises] = useState<any[] | null>(null);
   const [weekStats, setWeekStats] = useState<WeekStats | null>(null);
+  const [yearPlan, setYearPlan] = useState<any>(null);
   const [bests, setBests]               = useState<any>(null);
   const [featuredLifts, setFeaturedLifts] = useState<any[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -177,6 +179,10 @@ export default function Dashboard() {
     if (authUser?.name) setAuthUserName(authUser.name);
     const week = prof.currentWeek || 1;
     setTodaySession(getTodaySession(week));
+
+    // Year plan feeds the real block position ("Block X of Y") so Home agrees
+    // with Track and Current Block; non-critical, legacy constants otherwise.
+    programApi.getYearPlan().then(p => setYearPlan(p)).catch(() => {});
 
     // Try loading AI-generated session from program API
     let apiSession: TodaySessionResponse | null = null;
@@ -429,6 +435,16 @@ export default function Dashboard() {
     :                                'pending';
   const { start: blockStart, end: blockEnd } = getBlockWeekRange(block);
   const blockProgress = Math.min((week - blockStart) / (blockEnd - blockStart + 1), 1);
+  // Real plan position when available, so Home's block count and phase agree
+  // with Track and Current Block (the plan has 14 blocks, not the legacy 7/13);
+  // without a plan, show the legacy block number with no made-up total.
+  const planInfo       = getPlanBlockInfo(week, yearPlan);
+  const blockOfLabel   = planInfo ? `Block ${planInfo.blockNum} of ${planInfo.totalBlocks}` : `Block ${block}`;
+  const dispPhaseRaw   = planInfo?.phaseName || phase;
+  const dispPhaseLabel = /phase$/i.test(dispPhaseRaw.trim()) ? dispPhaseRaw : `${dispPhaseRaw} Phase`;
+  const dispBlockStart = planInfo?.blockStart ?? blockStart;
+  const dispBlockEnd   = planInfo?.blockEnd ?? blockEnd;
+  const dispProgress   = planInfo ? Math.min(planInfo.progress, 1) : blockProgress;
   const coachingNote  = getCoachingDirective(week, block, phase);
   const shortNote     = getShortDirective(coachingNote);
   const hasMoreText   = shortNote.length < coachingNote.length;
@@ -634,7 +650,7 @@ export default function Dashboard() {
               {programSession?.session?.coachNote ? (
                 <Text style={s.sessionCoachNote}>"{programSession.session.coachNote}"</Text>
               ) : null}
-              <Text style={s.sessionMeta}>Week {week} · Block {block} of 7</Text>
+              <Text style={s.sessionMeta}>Week {week} · {blockOfLabel}</Text>
               {/* The readiness check-in used to be a separate alert card below the
                   stats strip; it routes to the same place as this button, so it now
                   lives inside the session it belongs to. */}
@@ -700,9 +716,9 @@ export default function Dashboard() {
               "Block X of 7 · Phase" a second time, eight rows below this footer. */}
           <View style={s.coachCardFooter}>
             <MaterialCommunityIcons name="circle-small" size={16} color={COLORS.accent} />
-            <Text style={s.coachCardTag}>Block {block} of 7</Text>
+            <Text style={s.coachCardTag}>{blockOfLabel}</Text>
             <MaterialCommunityIcons name="circle-small" size={16} color={COLORS.text.muted} />
-            <Text style={s.coachCardTag}>{phase} Phase</Text>
+            <Text style={s.coachCardTag}>{dispPhaseLabel}</Text>
             {deload && (
               <View style={s.deloadPill}>
                 <Text style={s.deloadPillText}>RECOVERY</Text>
@@ -710,9 +726,9 @@ export default function Dashboard() {
             )}
           </View>
           <View style={s.progressTrack}>
-            <View style={[s.progressFill, { width: `${Math.round(blockProgress * 100)}%` as any }]} />
+            <View style={[s.progressFill, { width: `${Math.round(dispProgress * 100)}%` as any }]} />
           </View>
-          <Text style={s.progressLabel}>Week {week} · Programme weeks {blockStart}–{blockEnd}</Text>
+          <Text style={s.progressLabel}>Week {week} · Programme weeks {dispBlockStart}–{dispBlockEnd}</Text>
         </View>
         )}{/* end program-only coach directive */}
 
