@@ -96,6 +96,9 @@ RULES:
      - ALSO populate raw_exercises with the flat list of all exercises and their sets visible in
        the document, even when skeleton mode triggers. This lets the frontend surface them as a
        tracker session for the user to review.
+     raw_exercises is ONLY for this insufficient-document path. When you successfully extract a
+     full multi-week program (phases and sessionTemplates populated), return raw_exercises as []
+     — never enumerate every set of a full program there, the output would be enormous.
 5. Use the lifter profile to sanity-check intensity — if the document prescribes 5×5 @ 200kg but the lifter squats 100kg, note that in assumptions.
 6. Return ALL JSON fields even if you have to leave some as defaults.
 7. The document may be a SINGLE workout session rather than a multi-week program.
@@ -188,7 +191,7 @@ async def extract_plan_from_text(
     Raises:
         RuntimeError on LLM call failure.
     """
-    from services.claude_client import claude_complete
+    from services.claude_client import claude_complete, ClaudeTruncated
 
     # ── Build profile context ────────────────────────────────────────────────
     injuries     = profile.get("injuryFlags") or []
@@ -237,11 +240,19 @@ Remember: output ONLY the JSON object, no other text."""
     t_start = time.time()
 
     try:
+        # 20K output tokens: a large multi-week program's sessionTemplates fit
+        # with room to spare (8K was not enough for a 10-week/4-day spreadsheet
+        # and truncated mid-JSON). fail_on_truncation turns a silent cut-off
+        # into ClaudeTruncated, which the route maps to a clear user message —
+        # a truncated response can never be parsed, so "Try Again" cannot help.
         raw_response = await claude_complete(
             system=EXTRACTION_SYSTEM_PROMPT,
             user_text=user_prompt,
-            max_tokens=8000,
+            max_tokens=20_000,
+            fail_on_truncation=True,
         )
+    except ClaudeTruncated:
+        raise
     except Exception as exc:
         raise RuntimeError(f"LLM call failed: {exc}") from exc
 
