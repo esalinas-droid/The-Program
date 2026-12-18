@@ -31,7 +31,7 @@ import {
   BuildPlanResponse,
   ExtractionConfidence,
 } from '../../../src/utils/api';
-import { getProfile, saveProfile } from '../../../src/utils/storage';
+import { getProfile, saveProfile, invalidateTodayScreen } from '../../../src/utils/storage';
 import { setParsedSession } from '../../../src/utils/parsedSessionStore';
 import { StartFromPicker } from '../../../src/components/StartFromPicker';
 
@@ -223,6 +223,10 @@ export default function BuildPlanScreen() {
         } catch (_) {
           // Non-fatal — navigation proceeds even if cache refresh fails
         }
+        // The Today tab only rebuilds on its first load of the day — flag it
+        // so the next focus refetches the newly activated plan's session
+        // instead of keeping the old plan's exercises on screen.
+        await invalidateTodayScreen();
         // '/' resolves to (tabs)/index.tsx via Expo Router's group resolution.
         router.replace('/');
       } else {

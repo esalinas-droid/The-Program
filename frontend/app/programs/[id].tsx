@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, FONTS, RADIUS } from '../../src/constants/theme';
 import { programsApi, profileApi } from '../../src/utils/api';
-import { getProfile, saveProfile } from '../../src/utils/storage';
+import { getProfile, saveProfile, invalidateTodayScreen } from '../../src/utils/storage';
 import type { AnnualPlan } from '../../src/types';
 import { StartFromPicker } from '../../src/components/StartFromPicker';
 
@@ -96,7 +96,10 @@ export default function ProgramDetailScreen() {
    * had to back out of every screen you came through. Clearing the stack and
    * going to Today shows the thing you just switched to.
    */
-  const goToActivatedProgram = () => {
+  const goToActivatedProgram = async () => {
+    // The Today tab only rebuilds on its first load of the day — flag it so
+    // landing there shows the program just switched to, not the previous one.
+    await invalidateTodayScreen();
     try { (router as any).dismissAll?.(); } catch { /* not in a dismissable stack */ }
     router.replace('/(tabs)/today' as any);
   };

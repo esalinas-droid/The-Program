@@ -72,4 +72,17 @@ export async function clearAthleteLocalState(): Promise<void> {
   } catch (e) { console.error('clearAthleteLocalState error', e); }
 }
 
+/**
+ * Force the Today tab to fully rebuild (refetch /plan/session/today) on its
+ * next focus. Today only rebuilds on the first load of a day, so after the
+ * active plan changes mid-day (imported-plan activation, saved-program
+ * reactivation, coach program changes) this flag is the only way the new
+ * plan reaches an already-loaded Today screen.
+ */
+export async function invalidateTodayScreen(): Promise<void> {
+  try {
+    await AsyncStorage.setItem('today_pending_invalidation', String(Date.now()));
+  } catch { /* non-fatal — Today still rebuilds on the next day's first load */ }
+}
+
 export { KEYS };
