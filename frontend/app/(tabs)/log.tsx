@@ -1381,7 +1381,10 @@ export default function ScheduleScreen() {
             <Text style={s.headerSub}>
               Week {weekInfo.weekNumber}
               {weekInfo.blockName ? ` · ${weekInfo.blockName}` : ''}
-              {weekInfo.phaseName ? ` · ${weekInfo.phaseName}` : ''}
+              {/* Generated block names embed the phase ("Intro Phase — Block 1"),
+                  so only append the phase when it adds information. */}
+              {weekInfo.phaseName && !(weekInfo.blockName || '').includes(weekInfo.phaseName)
+                ? ` · ${weekInfo.phaseName}` : ''}
             </Text>
           )}
         </View>

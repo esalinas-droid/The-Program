@@ -25,10 +25,12 @@ import { rescheduleTrainingRemindersIfActive } from '../src/utils/notifications'
 // "The Program · v1.0.3 (39) · ota a1b2c3d4" — the ota tag only appears when the
 // app is running an over-the-air update instead of the store build's bundled JS.
 function appVersionLabel(): string {
-  // Some web builds don't expose expoConfig, so fall back to the bundled
-  // app.json — the footer must always match the real app version.
-  const version = Constants.expoConfig?.version
-    || (require('../app.json') as any)?.expo?.version
+  // The bundled app.json is the source of truth: web builds can serve a
+  // Constants.expoConfig serialized by an older build pipeline (it read
+  // v1.0.0 on the preview while app.json said 1.0.3), so Constants is only
+  // the fallback.
+  const version = (require('../app.json') as any)?.expo?.version
+    || Constants.expoConfig?.version
     || '1.0.3';
   const buildNum = Constants.expoConfig?.ios?.buildNumber;
   let label = `The Program  ·  v${version}${buildNum ? ` (${buildNum})` : ''}`;

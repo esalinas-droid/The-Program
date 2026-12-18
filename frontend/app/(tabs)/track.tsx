@@ -11,6 +11,7 @@ import Svg, { Circle, Path, Rect, Line, G, Text as SvgText } from 'react-native-
 import { COLORS, SPACING, FONTS, RADIUS } from '../../src/constants/theme';
 import { prApi, bwApi, analyticsApi, profileApi, programApi, liftsApi, streakApi, badgesApi, questApi } from '../../src/utils/api';
 import { lbsToKg } from '../../src/utils/calculations';
+import { getPlanBlockInfo } from '../../src/utils/planBlocks';
 import AskCoachButton from '../../src/components/AskCoachButton';
 
 // ── Palette ────────────────────────────────────────────────────────────────────
@@ -58,42 +59,6 @@ function getBlockInfo(currentWeek: number) {
   return { blockNum, blockEnd, blockStart: prevDeload + 1, progress: weekInBlk / blockLen, weekInBlk, blockLen };
 }
 
-/**
- * Block info derived from the athlete's ACTUAL plan (phases → blocks → weeks),
- * so block counts and names agree with Roadmap and Today. Returns null when no
- * plan is loaded; callers fall back to the legacy fixed-13-block layout then.
- */
-function getPlanBlockInfo(currentWeek: number, yearPlan: any) {
-  const phases = yearPlan?.phases;
-  if (!Array.isArray(phases) || phases.length === 0) return null;
-  let total = 0;
-  let found: any = null;
-  for (const ph of phases) {
-    for (const blk of (ph.blocks || [])) {
-      total += 1;
-      const weekNums = (blk.weeks || [])
-        .map((w: any) => Number(w.weekNumber))
-        .filter((n: number) => Number.isFinite(n) && n > 0);
-      if (weekNums.length === 0) continue;
-      const start = Math.min(...weekNums);
-      const end   = Math.max(...weekNums);
-      if (!found && currentWeek >= start && currentWeek <= end) {
-        found = {
-          blockNum:   total,
-          blockStart: start,
-          blockEnd:   end,
-          blockLen:   end - start + 1,
-          weekInBlk:  currentWeek - start + 1,
-          progress:   (currentWeek - start + 1) / (end - start + 1),
-          blockName:  blk.blockName || '',
-          phaseName:  ph.phaseName || '',
-        };
-      }
-    }
-  }
-  if (!found || total === 0) return null;
-  return { ...found, totalBlocks: total };
-}
 function mapSessionLabel(raw: string): string {
   const MAP: Record<string, string> = {
     'Max Effort Upper': 'Heavy Upper', 'Max Effort Lower': 'Heavy Lower',

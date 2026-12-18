@@ -664,6 +664,30 @@ async def get_profile(userId: str = Depends(get_current_user)):
     # stamps it on every logged set, so a stale value corrupts training history.
     week = await _sync_current_week(userId, doc)
     doc["currentWeek"] = week
+    # One-time backfill for plans built before the Dec 18 fixes, which wrote
+    # programStartDate and the intake-seeded maxes only at intake/rebuild:
+    # anchor the start date from the active plan and seed zero-valued tracked
+    # lifts from the stored intake answers. Guarded by a flag so it runs once.
+    if (
+        (doc.get("training_mode") or "program") != "free"
+        and doc.get("onboardingComplete")
+        and not doc.get("intakeBackfilled")
+    ):
+        fixes: dict = {"intakeBackfilled": True}
+        if not doc.get("programStartDate"):
+            _plan_doc = await db.saved_plans.find_one(
+                {"userId": userId, "status": "active"}, projection={"startDate": 1})
+            _start = str((_plan_doc or {}).get("startDate") or "")[:10]
+            if _start:
+                fixes["programStartDate"] = _start
+        try:
+            _answer_lifts = ((doc.get("onboardingAnswers") or {}).get("lifts") or {})
+            await _create_default_tracked_lifts(
+                userId, doc.get("goal") or "strength", db, base_prs=_answer_lifts)
+        except Exception as _bf_err:
+            logger.warning(f"intake backfill (tracked lifts) failed for {userId}: {_bf_err}")
+        await db.profile.update_one({"userId": userId}, {"$set": fixes})
+        doc.update(fixes)
     return _profile_from_mongo_lenient(doc).model_dump(exclude={"id"})
 
 @api_router.post("/profile")
@@ -3240,6 +3264,37 @@ async def patch_log_notes(
     )
     return {"updated": True, "notes": body.notes}
 
+def _planned_sessions_between(profile_doc: dict, start_date: str, end_date: str) -> int:
+    """Scheduled training days in [start_date, end_date]: days whose weekday
+    name is in the profile's preferredDays and that are not before
+    programStartDate. Keeps Home's stats strip, the weekly review and the
+    Schedule tab counting the same denominator, so a Thursday program start
+    reads 0/2 for its first partial week everywhere instead of 0/4 in one
+    place and 0/2 in another. Falls back to trainingDaysCount when the
+    profile has no preferred days or the dates don't parse."""
+    from datetime import date as _date, timedelta as _td
+    prof = profile_doc or {}
+    try:
+        fallback = int(prof.get("trainingDaysCount", 4) or 4)
+    except Exception:
+        fallback = 4
+    preferred = prof.get("preferredDays") or []
+    if not preferred:
+        return fallback
+    try:
+        d = _date.fromisoformat(str(start_date)[:10])
+        d_end = _date.fromisoformat(str(end_date)[:10])
+    except Exception:
+        return fallback
+    program_start = str(prof.get("programStartDate") or "")[:10]
+    count = 0
+    while d <= d_end:
+        ds = d.isoformat()
+        if d.strftime("%A") in preferred and (not program_start or ds >= program_start):
+            count += 1
+        d += _td(days=1)
+    return count
+
 @api_router.get("/log/stats/week/{week_num}")
 async def get_week_stats(
     week_num: int,
@@ -3272,8 +3327,13 @@ async def get_week_stats(
 
     docs = await db.log.find(query).to_list(500)
     if not docs:
+        _planned_empty = (
+            _planned_sessions_between(profile, start_date, end_date)
+            if (start_date and end_date)
+            else (int(profile.get("trainingDaysCount", 4)) if profile else 4)
+        )
         return {"avgPain": 0, "avgRPE": 0, "completionRate": 0, "entries": 0,
-                "sessionsCompleted": 0, "sessionsPlanned": 4}
+                "sessionsCompleted": 0, "sessionsPlanned": _planned_empty}
 
     pain_vals = [d["pain"] for d in docs if d.get("pain") is not None]
     rpe_vals  = [d["rpe"]  for d in docs if d.get("rpe")  is not None and d.get("rpe", 0) > 0]
@@ -3283,8 +3343,13 @@ async def get_week_stats(
     session_dates = set(d.get("date") for d in docs if d.get("date"))
     sessions_completed = len(session_dates)
 
-    # Pull sessions_planned from user profile (fetched above)
-    sessions_planned = int(profile.get("trainingDaysCount", 4)) if profile else 4
+    # Planned = actual scheduled days in the range (matches the Schedule tab);
+    # the legacy week-number path keeps the profile's weekly target.
+    sessions_planned = (
+        _planned_sessions_between(profile, start_date, end_date)
+        if (start_date and end_date)
+        else (int(profile.get("trainingDaysCount", 4)) if profile else 4)
+    )
 
     return {
         "avgPain": round(sum(pain_vals) / len(pain_vals), 1) if pain_vals else 0,
@@ -8044,6 +8109,10 @@ async def get_weekly_review(userId: str = Depends(get_current_user)):
     profile_doc = await db.profile.find_one({"userId": userId})
     current_week = int(profile_doc.get("currentWeek", 1)) if profile_doc else 1
 
+    # Tracker-mode accounts have no program week to review.
+    if ((profile_doc or {}).get("training_mode") or "program") == "free":
+        return {"hasReview": False, "reason": "tracker_mode"}
+
     # ── Calculate this week's Mon-Sun date range (local time) ─────────────────
     now = datetime.now()
     day_of_week = now.weekday()  # 0=Mon, 6=Sun
@@ -8063,6 +8132,20 @@ async def get_weekly_review(userId: str = Depends(get_current_user)):
     # ── Cache check — keyed by weekStart date ─────────────────────────────────
     existing = await db.weekly_reviews.find_one({"userId": userId, "weekStart": week_start})
     if existing:
+        # A review cached before the week-0 exclusion (Dec 18) can carry
+        # tracker-inflated session counts. Recount cheaply; on mismatch drop
+        # the cache and regenerate (which may now return no_training).
+        _dates = await db.log.distinct("date", {
+            **_user_or_orphan(userId),
+            "date": {"$gte": week_start, "$lte": week_end},
+            "week": {"$ne": 0}, "completed": {"$ne": "no"},
+        })
+        _actual = len([d for d in _dates if d])
+        _cached_done = int(((existing.get("stats") or {}).get("sessionsCompleted")) or 0)
+        if _actual != _cached_done:
+            await db.weekly_reviews.delete_one({"userId": userId, "weekStart": week_start})
+            existing = None
+    if existing:
         existing.pop("_id", None)
         return {
             "hasReview": True,
@@ -8081,9 +8164,11 @@ async def get_weekly_review(userId: str = Depends(get_current_user)):
         "userId": userId, "date": {"$gte": week_ago},
     }).to_list(30)
 
-    # Use date-range query to match Home/Schedule page data source
+    # Use date-range query to match Home/Schedule page data source. Week-0
+    # (tracker) logs and unlogged prescriptions never earn program credit.
     log_docs = await db.log.find(
-        {**_user_or_orphan(userId), "date": {"$gte": week_start, "$lte": week_end}}
+        {**_user_or_orphan(userId), "date": {"$gte": week_start, "$lte": week_end},
+         "week": {"$ne": 0}, "completed": {"$ne": "no"}}
     ).to_list(500)
 
     # Nothing trained this week means nothing to recap — a brand-new account
@@ -8091,8 +8176,9 @@ async def get_weekly_review(userId: str = Depends(get_current_user)):
     if not log_docs:
         return {"hasReview": False, "reason": "no_training_this_week"}
 
-    # Stats
-    sessions_planned = int(profile_doc.get("trainingDaysCount", 4)) if profile_doc else 4
+    # Stats — planned counts the actual scheduled days this calendar week
+    # (preferred days on/after the program start), matching the Schedule tab.
+    sessions_planned = _planned_sessions_between(profile_doc, week_start, week_end)
     session_dates = set(d.get("date") for d in log_docs if d.get("date"))
     sessions_completed = len(session_dates)
 
