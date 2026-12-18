@@ -5,6 +5,7 @@ import {
   PostWorkoutReviewData, ExerciseAlternative, ProgramChangeEntry
 } from '../types';
 import { getAuthToken, clearAuth } from './auth';
+import { getLocalDateString } from './dateHelpers';
 
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 
@@ -358,7 +359,10 @@ export const programApi = {
   // Planning
   getYearPlan: (): Promise<AnnualPlan> => api('/plan/year'),
   getCurrentBlock: (): Promise<{ phase: any; block: any }> => api('/plan/block/current'),
-  getTodaySession: (): Promise<TodaySessionResponse> => api('/plan/session/today'),
+  // client_date: the device's local date — the server runs on UTC, which is
+  // already "tomorrow" for a US athlete every evening and served the wrong day.
+  getTodaySession: (): Promise<TodaySessionResponse> =>
+    api(`/plan/session/today?client_date=${getLocalDateString()}`),
 
   // Session execution
   startSession: (sessionId: string) =>
