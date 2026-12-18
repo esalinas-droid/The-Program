@@ -4354,9 +4354,9 @@ async def _migrate_warmup_cooldown():
         # Shared templates — the same source GET /warmup/today and the document
         # import path use, so cooldown content can't drift between them.
         from services.warmup_cooldown import classify_session, COOLDOWN_TEMPLATES
-        all_plans = await db.saved_plans.find({}).to_list(5000)
         updated_count = 0
-        for plan in all_plans:
+        # Stream plans a few at a time (full documents — cold-boot memory).
+        async for plan in db.saved_plans.find({}, batch_size=4):
             if plan.get("sourceDocumentId"):
                 # Imported plans keep their own warm-up/cool-down content.
                 # Re-seeding here on every restart would overwrite the upload
@@ -4484,7 +4484,10 @@ async def _migrate_plans_status():
         log_null       = 0
 
         # ── 1. Group plans by userId ───────────────────────────────────────────
-        all_plans = await db.saved_plans.find({}).to_list(5000)
+        # Metadata only: the phases tree is the bulk of a plan document and
+        # this migration never reads it. Loading it for 5000 plans is what
+        # blew the 512Mi production ceiling at cold boot.
+        all_plans = await db.saved_plans.find({}, {"phases": 0}).to_list(5000)
         by_user: dict[str, list] = {}
         for p in all_plans:
             uid = p.get("userId") or ""
@@ -4537,7 +4540,8 @@ async def _migrate_plans_status():
 
         # ── 3. Backfill planId on db.log entries (best-effort) ───────────────
         # Reload plans with final status/dates for accurate date-range mapping
-        all_plans_fresh = await db.saved_plans.find({}).to_list(5000)
+        # (metadata only again — phases are never read here)
+        all_plans_fresh = await db.saved_plans.find({}, {"phases": 0}).to_list(5000)
         by_user_fresh: dict[str, list] = {}
         for p in all_plans_fresh:
             uid = p.get("userId") or ""
@@ -4547,8 +4551,10 @@ async def _migrate_plans_status():
         for uid, user_plans in by_user_fresh.items():
             user_plans.sort(key=lambda p: p.get("startDate", ""))
 
-        # Get all log entries missing planId
-        log_entries = await db.log.find({"planId": {"$exists": False}}).to_list(50000)
+        # Get all log entries missing planId (only the fields the matcher reads)
+        log_entries = await db.log.find(
+            {"planId": {"$exists": False}}, {"userId": 1, "date": 1},
+        ).to_list(50000)
 
         for entry in log_entries:
             uid      = entry.get("userId", "")
@@ -4606,7 +4612,9 @@ async def _migrate_last_active_week():
     Idempotent — runs zero changes on subsequent restarts.
     """
     try:
-        # Only touch active plans that are missing or have a zero/null lastActiveWeek
+        # Only touch active plans that are missing or have a zero/null
+        # lastActiveWeek — and load only the fields this loop reads, never
+        # the phases tree (cold-boot memory).
         plans = await db.saved_plans.find(
             {
                 "status": "active",
@@ -4615,7 +4623,8 @@ async def _migrate_last_active_week():
                     {"lastActiveWeek": None},
                     {"lastActiveWeek": 0},
                 ],
-            }
+            },
+            {"userId": 1, "planId": 1},
         ).to_list(5000)
 
         modified = 0
@@ -4650,10 +4659,11 @@ async def _migrate_session_exercise_ids():
     """
     import uuid as _uuid
     try:
-        plans = await db.saved_plans.find({}).to_list(5000)
         total_filled = 0
         plans_updated = 0
-        for plan_doc in plans:
+        # Stream plans a few at a time — each is a full year-plan document,
+        # and holding thousands at once is what OOM'd the production cold boot.
+        async for plan_doc in db.saved_plans.find({}, batch_size=4):
             modified = False
             for phase in (plan_doc.get("phases") or []):
                 for block in (phase.get("blocks") or []):
