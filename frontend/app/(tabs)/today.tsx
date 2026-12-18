@@ -3147,6 +3147,9 @@ export default function TodayScreen() {
   const [adjustDraftWeights, setAdjustDraftWeights] = useState<Record<string, string>>({});
   const [adjustFillAll, setAdjustFillAll]     = useState('');
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
+  // Testing note (Dec 18): Timer in the kebab ACTIONS — opens the stopwatch /
+  // countdown for any exercise, not only sets that carry a time field.
+  const [kebabTimerExId, setKebabTimerExId] = useState<string | null>(null);
   // Reset sub-sheets whenever the kebab closes
   React.useEffect(() => {
     if (!kebabMenuExId) {
@@ -7994,6 +7997,17 @@ export default function TodayScreen() {
               <View style={{ paddingHorizontal: 22, paddingTop: 18 }}>
                 <Text style={{ fontSize: 10, fontWeight: '700', color: COLORS.text.muted, letterSpacing: 1.5, marginBottom: 6 }}>ACTIONS</Text>
 
+                {/* Timer — testing note Dec 18: stopwatch/countdown from the kebab */}
+                <TouchableOpacity
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: COLORS.border + '50' }}
+                  onPress={() => { setKebabTimerExId(kebabMenuExId); setKebabMenuExId(null); }}
+                  activeOpacity={0.7}
+                >
+                  <MaterialCommunityIcons name="timer-outline" size={18} color={COLORS.text.secondary} />
+                  <Text style={{ fontSize: 15, color: COLORS.text.primary, flex: 1 }}>Timer</Text>
+                  <MaterialCommunityIcons name="chevron-right" size={18} color={COLORS.text.muted} />
+                </TouchableOpacity>
+
                 {/* Swap */}
                 <TouchableOpacity
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: COLORS.border + '50' }}
@@ -8083,6 +8097,33 @@ export default function TodayScreen() {
               </Pressable>
             </Pressable>
           </Modal>
+        );
+      })()}
+
+      {/* ── KEBAB TIMER — three-dots → Timer (testing note Dec 18) ──
+          Opens the same stopwatch/countdown as a timed set's timer button.
+          For a timed exercise, "Log" writes the measured time into the first
+          un-logged set; for everything else it is a free-standing timer. */}
+      {(() => {
+        const tEx = kebabTimerExId ? exercises.find(e => e.id === kebabTimerExId) : null;
+        const tField = tEx?.fields?.find(f => f.type === 'time');
+        const firstOpenTimedSet = (tEx && tField) ? tEx.sets.find(st => !loggedSets.has(st.id)) : null;
+        return (
+          <ExerciseTimer
+            visible={kebabTimerExId !== null}
+            exerciseName={tEx ? (swaps[tEx.id]?.replacement ?? tEx.name) : undefined}
+            useLabel={tField && firstOpenTimedSet ? undefined : 'Done'}
+            onClose={() => setKebabTimerExId(null)}
+            onUse={(seconds) => {
+              if (tField && firstOpenTimedSet) {
+                const v = tField.unit === 'min'
+                  ? String(Math.round((seconds / 60) * 10) / 10)
+                  : String(seconds);
+                handleSetValueChange(firstOpenTimedSet.id, 'timeElapsed', v);
+              }
+              setKebabTimerExId(null);
+            }}
+          />
         );
       })()}
 
