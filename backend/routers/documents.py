@@ -261,6 +261,18 @@ async def upload_document(
 
     # ─ Validate MIME type ──────────────────────────────────────────────────
     content_type = (file.content_type or "").split(";")[0].strip().lower()
+    # Phone pickers and share sheets routinely label real documents with a
+    # generic MIME — Android reports xlsx as application/octet-stream, and the
+    # app itself falls back to it when the picker returns none. The parser can
+    # already dispatch on the file extension, so recover the canonical MIME
+    # from the filename instead of 415-ing; genuinely unknown files still 415.
+    if content_type in ("application/octet-stream", "binary/octet-stream",
+                        "application/x-binary", ""):
+        _ext = Path(file.filename or "").suffix.lstrip(".").lower()
+        _mapped = _MIME_BY_EXT.get(_ext)
+        if _mapped:
+            logger.info(f"upload: generic MIME '{content_type}' + .{_ext} → {_mapped}")
+            content_type = _mapped
     is_video = content_type in VIDEO_MIME_TYPES
     if not is_video and content_type not in SUPPORTED_MIME_TYPES:
         raise HTTPException(

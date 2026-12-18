@@ -2288,17 +2288,34 @@ def _apply_gear_sweep(plan: "AnnualPlan", equipment: List[str]) -> None:
             out = out.replace(" + chains", "").replace("+ chains", "")
         return out
 
+    def _drop_gear_clauses(text: str, gear_key: str) -> str:
+        """Free-text clauses describing the swapped-away implement must go with
+        it: '6×30m — heavy sled, drive through the ground' on a Walking Lunge
+        still reads as a sled. Keep the leading sets×distance clause, drop any
+        ' — ' clause that names the old gear."""
+        if not text:
+            return text
+        word = gear_key.split()[0].lower()
+        parts = _re.split(r"\s*—\s*", text)
+        kept = [p for i, p in enumerate(parts) if i == 0 or word not in p.lower()]
+        return " — ".join(kept).strip()
+
     for phase in (plan.phases or []):
         for block in (phase.blocks or []):
             for week in (block.weeks or []):
                 for session in (week.sessions or []):
                     for ex in (session.exercises or []):
-                        sub = _with_gear(ex.name, equipment)
-                        if sub != ex.name:
+                        old_name = ex.name
+                        sub = _with_gear(old_name, equipment)
+                        if sub != old_name:
                             ex.name = sub
                             new_cues = EXERCISE_DB.get(sub, {}).get("cues")
                             if new_cues:
                                 ex.cues = list(new_cues)
+                            gear_key = _SPECIALTY_GEAR.get(old_name)
+                            if gear_key:
+                                ex.prescription = _drop_gear_clauses(ex.prescription, gear_key)
+                                ex.notes = _drop_gear_clauses(ex.notes, gear_key)
                         if ex.cues:
                             ex.cues = [_strip(c) for c in ex.cues]
                         if ex.prescription:
