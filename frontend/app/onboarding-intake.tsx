@@ -2446,7 +2446,7 @@ const s = StyleSheet.create({
   uploadOptRow:      { flexDirection: 'row', alignItems: 'center', gap: 5, justifyContent: 'center' },
   uploadOptText:     { fontSize: FONTS.sizes.sm, color: COLORS.text.muted, fontStyle: 'italic' },
 
-  footer:     { paddingHorizontal: SPACING.xl, paddingBottom: SPACING.lg, gap: SPACING.sm },
+  footer:     { paddingHorizontal: SPACING.xl, paddingTop: SPACING.sm, paddingBottom: SPACING.lg, gap: SPACING.sm, backgroundColor: BG, borderTopWidth: 1, borderTopColor: COLORS.border },
   ctaBtn: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
     backgroundColor: COLORS.accent, borderRadius: 16, paddingVertical: 17, gap: 4,
@@ -2591,7 +2591,7 @@ const s = StyleSheet.create({
   bodyMapGenderTxt: { fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.semibold as any, color: COLORS.text.muted },
   bodyMapGenderTxtActive: { color: COLORS.primary },
   bodyMapImages: { flexDirection: 'row', gap: SPACING.lg, justifyContent: 'center', marginBottom: SPACING.sm },
-  bodyMapImg: { width: (SCREEN_W - 96) / 2, height: 170 },
+  bodyMapImg: { width: Math.min((SCREEN_W - 96) / 2, 150), height: 170, borderRadius: RADIUS.md, backgroundColor: '#15171B', borderWidth: 1, borderColor: COLORS.border },
   bodyMapCaption: { fontSize: 10, color: COLORS.text.muted, textAlign: 'center', marginTop: 2 },
   // Per-injury severity + status selectors
   injDetailHint: { fontSize: FONTS.sizes.xs, color: COLORS.text.muted, marginBottom: 2 },

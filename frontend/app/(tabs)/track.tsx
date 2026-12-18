@@ -223,12 +223,13 @@ function MiniPainBars({ data, color }: { data: { week: number; avgPain: number }
 }
 
 // ── SegmentControl ─────────────────────────────────────────────────────────────
-function SegmentControl({ value, onChange }: { value: ActiveTab; onChange: (t: ActiveTab) => void }) {
+function SegmentControl({ value, onChange, hideProgram }: { value: ActiveTab; onChange: (t: ActiveTab) => void; hideProgram?: boolean }) {
   const tabs: { key: ActiveTab; label: string }[] = [
     { key: 'overview', label: 'Overview' },
     { key: 'strength', label: 'Strength' },
     { key: 'body',     label: 'Body'     },
-    { key: 'program',  label: 'Program'  },
+    // Tracking-only accounts have no program — don't offer the tab.
+    ...(hideProgram ? [] : [{ key: 'program' as ActiveTab, label: 'Program' }]),
   ];
   return (
     <View style={sg.wrap}>
@@ -565,12 +566,14 @@ export default function TrackScreen() {
     });
   }, [prs, featuredLifts, prBoardLifts]);
 
-  // Header subtitle
+  // Header subtitle — a tracking-only account has no program week/block.
+  const isFreeMode = profile?.training_mode === 'free';
   const headerSub = useMemo(() => {
+    if (isFreeMode) return 'Tracker mode · your own programming';
     const week = profile?.currentWeek ?? 1;
     const phase = getPhaseLabel(week, yearPlan);
     return `Week ${week} · Block ${blockInfo.blockNum}${phase ? ` · ${phase}` : ''}`;
-  }, [profile, blockInfo, yearPlan]);
+  }, [profile, blockInfo, yearPlan, isFreeMode]);
 
   if (loading) {
     return (
@@ -867,11 +870,13 @@ export default function TrackScreen() {
         </View>
       </Animated.View>
 
-      {/* Block progress (compact) */}
-      <Animated.View style={[{ marginHorizontal: SPACING.lg, marginBottom: SPACING.md }, fade(7)]}>
-        <SectionLbl title="Block Progress" />
-        <BlockProgressSection compact />
-      </Animated.View>
+      {/* Block progress (compact) — program accounts only */}
+      {!isFreeMode && (
+        <Animated.View style={[{ marginHorizontal: SPACING.lg, marginBottom: SPACING.md }, fade(7)]}>
+          <SectionLbl title="Block Progress" />
+          <BlockProgressSection compact />
+        </Animated.View>
+      )}
 
       {/* Compliance (compact) */}
       <Animated.View style={[{ marginHorizontal: SPACING.lg, marginBottom: SPACING.md }, fade(8)]}>
@@ -1225,7 +1230,7 @@ export default function TrackScreen() {
 
       {/* Segment control */}
       <Animated.View style={fade(1)}>
-        <SegmentControl value={activeTab} onChange={setActiveTab} />
+        <SegmentControl value={activeTab} onChange={setActiveTab} hideProgram={isFreeMode} />
       </Animated.View>
 
       <ScrollView
@@ -1243,7 +1248,7 @@ export default function TrackScreen() {
         {activeTab === 'overview'  && <OverviewTab />}
         {activeTab === 'strength'  && <StrengthTab />}
         {activeTab === 'body'      && <BodyTab />}
-        {activeTab === 'program'   && <ProgramTab />}
+        {activeTab === 'program'   && !isFreeMode && <ProgramTab />}
       </ScrollView>
     </View>
   );

@@ -127,6 +127,8 @@ export interface WeekStats {
   avgRPE: number;
   completionRate: number;
   entries: number;
+  sessionsCompleted: number;
+  sessionsPlanned: number;
 }
 
 // ─── Stage 1: AI Program Types ──────────────────────────────────────────────

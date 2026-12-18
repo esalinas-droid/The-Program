@@ -11,7 +11,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS, FONTS, RADIUS, getSessionStyle } from '../../src/constants/theme';
-import { calendarApi, logApi, programApi, substitutionApi } from '../../src/utils/api';
+import { calendarApi, logApi, profileApi, programApi, substitutionApi } from '../../src/utils/api';
 import { getLocalDateString, toLocalDateString } from '../../src/utils/dateHelpers';
 import ExercisePicker, { PickedExercise } from '../../src/components/ExercisePicker';
 import ExerciseActionsSheet, { SessionStateType, ActionExercise } from '../../src/components/ExerciseActionsSheet';
@@ -944,7 +944,8 @@ export default function ScheduleScreen() {
   // true when today's session is formally finished — local 'today_finished_date'
   // flag first, falling back to the server's date-keyed finish marker
   const [todaySessionDone, setTodaySessionDone] = useState(false);
-  const [trainingMode, setTrainingMode] = useState<'program' | 'free'>('program');
+  // null = not yet known — render a neutral loader, not the program header
+  const [trainingMode, setTrainingMode] = useState<'program' | 'free' | null>(null);
   // ── Tracker mode state ───────────────────────────────────────────────────────
   const [trackerLogs,    setTrackerLogs]    = useState<any[]>([]);
   const [trackerLoading, setTrackerLoading] = useState(false);
@@ -1010,10 +1011,19 @@ export default function ScheduleScreen() {
     const today = getLocalDateString();
     setLoading(true);
     try {
-      // Check training mode first
+      // Check training mode first. The local cache can be empty on a fresh
+      // web login — then ask the server rather than assume program mode and
+      // run the whole (slow) program load for a tracking-only account.
       const prof = await import('../../src/utils/storage').then(m => m.getProfile());
-      setTrainingMode((prof?.training_mode as 'program' | 'free') || 'program');
-      if (prof?.training_mode === 'free') { setLoading(false); loadTrackerLogs(); return; }
+      let mode = prof?.training_mode as 'program' | 'free' | undefined;
+      if (!mode) {
+        try {
+          const remote = await profileApi.get();
+          mode = (remote as any)?.training_mode === 'free' ? 'free' : 'program';
+        } catch { mode = 'program'; }
+      }
+      setTrainingMode(mode);
+      if (mode === 'free') { setLoading(false); loadTrackerLogs(); return; }
       const weekDates  = getWeekDates(offset);
       const startDate  = weekDates[0];
       const endDate    = weekDates[6];
@@ -1356,6 +1366,11 @@ export default function ScheduleScreen() {
             }}
           />
         </>
+      ) : trainingMode === null ? (
+        /* Mode not resolved yet — neutral loader, never the program header */
+        <View style={s.loadingBox}>
+          <ActivityIndicator color={GOLD} />
+        </View>
       ) : (
       <>
       {/* Part 1A: Header with WeekRing */}

@@ -193,11 +193,18 @@ export default function ExerciseTimer({
             </TouchableOpacity>
             <TouchableOpacity
               style={[s.startBtn, running && s.pauseBtn]}
-              onPress={running ? handlePause : handleStart}
+              onPress={
+                running ? handlePause
+                // A finished countdown can't be resumed — it restarts from the top.
+                : countdownDone ? () => { handleReset(); handleStart(); }
+                : handleStart
+              }
               activeOpacity={0.85}
             >
-              <MaterialCommunityIcons name={running ? 'pause' : 'play'} size={26} color="#000" />
-              <Text style={s.startBtnText}>{running ? 'PAUSE' : elapsed > 0 ? 'RESUME' : 'START'}</Text>
+              <MaterialCommunityIcons name={running ? 'pause' : countdownDone ? 'restart' : 'play'} size={26} color="#000" />
+              <Text style={s.startBtnText}>
+                {running ? 'PAUSE' : countdownDone ? 'RESTART' : elapsed > 0 ? 'RESUME' : 'START'}
+              </Text>
             </TouchableOpacity>
           </View>
 

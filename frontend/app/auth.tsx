@@ -104,6 +104,8 @@ function SocialButton({
       onPress={onPress}
       activeOpacity={0.8}
       disabled={loading || disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
     >
       {loading
         ? <ActivityIndicator size="small" color={color} />
@@ -302,6 +304,7 @@ export default function AuthScreen() {
         {/* Logo */}
         <View style={s.logoArea}>
           <Image
+            accessibilityLabel="The Program logo"
             source={require('../assets/logo-full.png')}
             resizeMode="contain"
             style={{ width: 180, height: 140, alignSelf: 'center', marginBottom: 8 }}
@@ -344,12 +347,12 @@ export default function AuthScreen() {
         </View>
 
         {/* Email CTA */}
-        <TouchableOpacity style={s.emailBtn} onPress={() => slideIn('register')} activeOpacity={0.85}>
+        <TouchableOpacity style={s.emailBtn} onPress={() => slideIn('register')} activeOpacity={0.85} accessibilityRole="button" accessibilityLabel="Continue with email">
           <MaterialCommunityIcons name="email-outline" size={18} color={GOLD} />
           <Text style={s.emailBtnText}>Continue with Email</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity onPress={() => slideIn('login')} style={s.loginLink}>
+        <TouchableOpacity onPress={() => slideIn('login')} style={s.loginLink} accessibilityRole="button" accessibilityLabel="Sign in">
           <Text style={s.loginLinkText}>
             Already have an account?{'  '}
             <Text style={{ color: GOLD }}>Sign in</Text>
@@ -358,11 +361,11 @@ export default function AuthScreen() {
 
         <View style={[s.legalWrap, { marginBottom: insets.bottom + 16 }]}>
           <Text style={s.legalText}>By continuing, you agree to our </Text>
-          <TouchableOpacity onPress={() => Linking.openURL('https://theprogram.app/terms')}>
+          <TouchableOpacity onPress={() => Linking.openURL('https://theprogram.app/terms')} accessibilityRole="link" accessibilityLabel="Terms of Service">
             <Text style={s.legalLink}>Terms of Service</Text>
           </TouchableOpacity>
           <Text style={s.legalText}> and </Text>
-          <TouchableOpacity onPress={() => Linking.openURL('https://theprogram.app/privacy')}>
+          <TouchableOpacity onPress={() => Linking.openURL('https://theprogram.app/privacy')} accessibilityRole="link" accessibilityLabel="Privacy Policy">
             <Text style={s.legalLink}>Privacy Policy</Text>
           </TouchableOpacity>
           <Text style={s.legalText}>.</Text>
@@ -382,13 +385,14 @@ export default function AuthScreen() {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <TouchableOpacity style={s.backBtn} onPress={() => { setMode('choose'); setError(null); }}>
+        <TouchableOpacity style={s.backBtn} onPress={() => { setMode('choose'); setError(null); }} accessibilityRole="button" accessibilityLabel="Back">
           <MaterialCommunityIcons name="arrow-left" size={20} color={MUTED} />
           <Text style={s.backBtnText}>Back</Text>
         </TouchableOpacity>
 
         <View style={s.logoArea}>
           <Image
+            accessibilityLabel="The Program logo"
             source={require('../assets/logo-full.png')}
             resizeMode="contain"
             style={{ width: 140, height: 110, alignSelf: 'center', marginBottom: 8 }}
@@ -433,6 +437,8 @@ export default function AuthScreen() {
               autoCapitalize="none"
               keyboardType="email-address"
               autoComplete="email"
+              textContentType="emailAddress"
+              accessibilityLabel="Email"
               returnKeyType="next"
             />
           </View>
@@ -448,10 +454,12 @@ export default function AuthScreen() {
                 onChangeText={setPassword}
                 secureTextEntry={!showPw}
                 autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                textContentType={mode === 'register' ? 'newPassword' : 'password'}
+                accessibilityLabel="Password"
                 returnKeyType="done"
                 onSubmitEditing={handleSubmit}
               />
-              <TouchableOpacity style={s.eyeBtn} onPress={() => setShowPw(v => !v)}>
+              <TouchableOpacity style={s.eyeBtn} onPress={() => setShowPw(v => !v)} accessibilityRole="button" accessibilityLabel={showPw ? 'Hide password' : 'Show password'}>
                 <MaterialCommunityIcons name={showPw ? 'eye-off' : 'eye'} size={20} color={MUTED} />
               </TouchableOpacity>
             </View>
@@ -463,6 +471,8 @@ export default function AuthScreen() {
                 })}
                 style={{ alignSelf: 'flex-end', paddingVertical: 8 }}
                 hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Forgot password"
               >
                 <Text style={{ color: MUTED, fontSize: 13 }}>Forgot password?</Text>
               </TouchableOpacity>
@@ -474,6 +484,8 @@ export default function AuthScreen() {
             onPress={handleSubmit}
             disabled={loading}
             activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel={mode === 'register' ? 'Create Account' : 'Sign In'}
           >
             {loading
               ? <ActivityIndicator size="small" color="#0A0A0C" />
@@ -484,6 +496,8 @@ export default function AuthScreen() {
           <TouchableOpacity
             style={s.switchLink}
             onPress={() => slideIn(mode === 'register' ? 'login' : 'register')}
+            accessibilityRole="button"
+            accessibilityLabel={mode === 'register' ? 'Sign in instead' : 'Create an account'}
           >
             <Text style={s.switchLinkText}>
               {mode === 'register' ? 'Already have an account?  ' : "Don't have an account?  "}
