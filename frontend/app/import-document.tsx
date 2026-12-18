@@ -51,6 +51,27 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// Some pickers (Android providers, files shared from mail/chat apps) return no
+// MIME or a generic octet-stream for real documents. The backend now recovers
+// the type from the filename too, but sending the right MIME up front keeps
+// the picker preview labels and the video size check honest.
+const MIME_BY_EXT: Record<string, string> = {
+  pdf:  'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  txt:  'text/plain',
+  csv:  'text/csv',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xls:  'application/vnd.ms-excel',
+  jpg:  'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic',
+  mp4:  'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
+};
+function resolveMime(rawMime: string | null | undefined, name: string | null | undefined): string {
+  const mime = (rawMime || '').toLowerCase();
+  if (mime && mime !== 'application/octet-stream') return mime;
+  const ext = (name || '').split('.').pop()?.toLowerCase() || '';
+  return MIME_BY_EXT[ext] || mime || 'application/octet-stream';
+}
+
 function mimeToLabel(mime: string): string {
   if (mime === 'application/pdf')                                          return 'PDF';
   if (mime.includes('wordprocessingml'))                                   return 'DOCX';
@@ -129,11 +150,12 @@ export default function ImportDocumentScreen() {
       });
       if (result.canceled || !result.assets?.length) return;
       const a = result.assets[0];
-      if (!checkVideoSize(a.mimeType || '', a.size ?? 0)) return;
+      const resolvedMime = resolveMime(a.mimeType, a.name);
+      if (!checkVideoSize(resolvedMime, a.size ?? 0)) return;
       setFile({
         uri:      a.uri,
         name:     a.name || 'document',
-        mimeType: a.mimeType || 'application/octet-stream',
+        mimeType: resolvedMime,
         size:     a.size    ?? 0,
       });
       setPhase('selected');
