@@ -231,7 +231,9 @@ export default function Dashboard() {
     }
     if (!finishedToday) {
       try {
-        finishedToday = !!(await programApi.getSessionFinished(todayLocalDate))?.finished;
+        const remoteFin = await programApi.getSessionFinished(todayLocalDate);
+        // A tracker-mode finish is not a completed PROGRAM session.
+        finishedToday = !!remoteFin?.finished && remoteFin?.mode !== 'tracker';
       } catch {
         // Offline or endpoint unavailable — the local answer stands.
       }

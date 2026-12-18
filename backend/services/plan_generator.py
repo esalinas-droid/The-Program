@@ -67,6 +67,8 @@ EXERCISE_DB = {
     "Band Pull-Apart": {"pattern": "Pull", "muscles": ["Rear Delts"], "equipment": "Band", "cues": ["High reps", "Squeeze at end range"]},
     "GHR": {"pattern": "Hinge", "muscles": ["Hamstrings", "Glutes"], "equipment": "GHR Machine", "cues": ["Slow eccentric", "Squeeze glutes at top"]},
     "Reverse Hyper": {"pattern": "Hinge", "muscles": ["Glutes", "Lower Back"], "equipment": "Reverse Hyper Machine", "cues": ["Controlled swing", "Squeeze at top"]},
+    "Back Extension": {"pattern": "Hinge", "muscles": ["Lower Back", "Glutes", "Hamstrings"], "equipment": "Bench", "cues": ["Hinge at the hips", "Squeeze glutes at top", "No lumbar hyperextension"]},
+    "Walking Lunge": {"pattern": "Squat", "muscles": ["Quads", "Glutes", "Conditioning"], "equipment": "Bodyweight / Dumbbells", "cues": ["Long steps", "Knee tracks over toes", "Stay tall"]},
     "Bulgarian Split Squat": {"pattern": "Squat", "muscles": ["Quads", "Glutes"], "equipment": "Dumbbells", "cues": ["Front knee over toes", "Upright torso"]},
     "Ab Wheel": {"pattern": "Core", "muscles": ["Abs", "Core"], "equipment": "Ab Wheel", "cues": ["Brace hard", "Don't hyperextend"]},
     "Sled Push": {"pattern": "Carry", "muscles": ["Quads", "Conditioning"], "equipment": "Sled", "cues": ["Low handle", "Drive through legs"]},
@@ -256,6 +258,40 @@ def _has_equip(equipment: List[str], key: str) -> bool:
         if any(w.rstrip("s") == key_stem for w in e_lower.replace("/", " ").split()):
             return True
     return False
+
+
+# ── Specialty-equipment gating ────────────────────────────────────────────────
+# Exercises that need gear from the onboarding specialty-equipment list, with
+# the _has_equip key that unlocks them and a common-gym substitute used when
+# the athlete doesn't have the gear. Strongman event gear (log, axle, yoke,
+# stones, sandbag, farmer handles) is already gated at each call site.
+_SPECIALTY_GEAR = {
+    "SSB Squat":     "ssb",
+    "GHR":           "ghr",
+    "Reverse Hyper": "reverse hyper",
+    "Sled Push":     "sled",
+    "Sled Drag":     "sled",
+    "Belt Squat":    "belt squat",
+}
+_SPECIALTY_SUBS = {
+    "SSB Squat":     "Box Squat",
+    "GHR":           "Back Extension",
+    "Reverse Hyper": "Back Extension",
+    "Sled Push":     "Walking Lunge",
+    "Sled Drag":     "Walking Lunge",
+    "Belt Squat":    "Goblet Squat",
+}
+
+
+def _gear_ok(name: str, equipment: List[str]) -> bool:
+    """True when the exercise needs no specialty gear or the athlete has it."""
+    key = _SPECIALTY_GEAR.get(name)
+    return key is None or _has_equip(equipment, key)
+
+
+def _with_gear(name: str, equipment: List[str]) -> str:
+    """The exercise itself when the athlete has its gear, else its substitute."""
+    return name if _gear_ok(name, equipment) else _SPECIALTY_SUBS.get(name, name)
 
 
 # ─── Strongman event maxes ────────────────────────────────────────────────────
@@ -464,10 +500,11 @@ def _build_me_lower(lifts: CurrentLifts, unit: str,
             ]
             main_cues = EXERCISE_DB.get(main_name, {}).get("cues", [])
     elif goal in ("powerlifting", "powerlifting_competition"):
-        candidates = ["Box Squat", "Pause Squat", "Front Squat", "SSB Squat"]
+        candidates = [c for c in ["Box Squat", "Pause Squat", "Front Squat", "SSB Squat"]
+                      if _gear_ok(c, equipment)]
         if "Pause Squat" not in EXERCISE_DB:
             EXERCISE_DB["Pause Squat"] = {"pattern": "Squat", "muscles": ["Quads", "Glutes"], "equipment": "Barbell", "cues": ["3s pause in hole", "Stay tight", "Drive knees out"]}
-        main_name = next((c for c in candidates if c not in blocked_lower), "SSB Squat")
+        main_name = next((c for c in candidates if c not in blocked_lower), "Box Squat")
         main_prx = "Work to 1RM — competition squat variation"
         main_label = "Competition squat building block"
         main_sets = [
@@ -479,7 +516,8 @@ def _build_me_lower(lifts: CurrentLifts, unit: str,
         ]
         main_cues = EXERCISE_DB.get(main_name, {}).get("cues", [])
     elif goal in ("hypertrophy", "bodybuilding"):
-        candidates = ["Romanian Deadlift", "Bulgarian Split Squat", "SSB Squat"]
+        candidates = [c for c in ["Romanian Deadlift", "Bulgarian Split Squat", "SSB Squat"]
+                      if _gear_ok(c, equipment)]
         main_name = next((c for c in candidates if c not in blocked_lower), "Romanian Deadlift")
         main_prx = "4×10-12 — controlled, feel the hamstrings"
         main_label = "Hypertrophy lower — build the posterior chain"
@@ -492,7 +530,8 @@ def _build_me_lower(lifts: CurrentLifts, unit: str,
         ]
         main_cues = EXERCISE_DB.get(main_name, {}).get("cues", [])
     else:  # strength / general
-        candidates = ["SSB Squat", "Box Squat", "Front Squat"]
+        candidates = [c for c in ["SSB Squat", "Box Squat", "Front Squat"]
+                      if _gear_ok(c, equipment)]
         main_name = next((c for c in candidates if c not in blocked_lower), "Box Squat")
         main_prx = "Work to 1RM"
         main_label = "Rotate variation weekly"
@@ -547,9 +586,11 @@ def _build_me_lower(lifts: CurrentLifts, unit: str,
         ),
         *supp,
         SessionExercise(
-            sessionExerciseId=_id(), name="GHR" if "GHR" not in blocked_lower else "Reverse Hyper",
+            sessionExerciseId=_id(),
+            name=(ham_acc := next((n for n in ("GHR", "Reverse Hyper", "Back Extension")
+                                   if n not in blocked_lower and _gear_ok(n, equipment)), "Back Extension")),
             category=ExerciseCategory.ACCESSORY,
-            prescription="3×12-15", cues=EXERCISE_DB.get("GHR", {}).get("cues", []),
+            prescription="3×12-15", cues=EXERCISE_DB.get(ham_acc, {}).get("cues", []),
             targetSets=[TargetSet(setNumber=i, targetReps="12-15", setType="work") for i in range(1, 4)],
         ),
         SessionExercise(
@@ -677,8 +718,10 @@ def _build_de_lower(lifts: CurrentLifts, unit: str,
                 targetSets=[TargetSet(setNumber=i, targetLoad=str(speed_dl), targetReps="1", setType="work") for i in range(1, 7)],
             ),
             SessionExercise(
-                sessionExerciseId=_id(), name="Reverse Hyper", category=ExerciseCategory.ACCESSORY,
+                sessionExerciseId=_id(), name=_with_gear("Reverse Hyper", equipment),
+                category=ExerciseCategory.ACCESSORY,
                 prescription="3×15-20",
+                cues=EXERCISE_DB.get(_with_gear("Reverse Hyper", equipment), {}).get("cues", []),
                 targetSets=[TargetSet(setNumber=i, targetReps="15-20", setType="work") for i in range(1, 4)],
             ),
         ]
@@ -713,11 +756,23 @@ def _build_de_lower(lifts: CurrentLifts, unit: str,
         if "Goblet Squat" not in EXERCISE_DB:
             EXERCISE_DB["Goblet Squat"] = {"pattern": "Squat", "muscles": ["Quads", "Core"], "equipment": "Dumbbells", "cues": ["Elbows inside knees", "Chest up"]}
     else:
+        # Accommodating resistance only if the athlete actually has bands.
+        has_bands = _has_equip(equipment, "bands")
+        sq_prx = f"10×2 @ {speed_squat}{unit}" + ("+bands" if has_bands else "")
+        sq_cues = [c for c in EXERCISE_DB.get("Speed Squat", {}).get("cues", [])
+                   if has_bands or "band" not in c.lower()]
+        rh_name = next((n for n in ("Reverse Hyper", "Back Extension")
+                        if n not in blocked and _gear_ok(n, equipment)), "Back Extension")
+        cond_name = next((n for n in ("Sled Push", "Farmer Carry", "Walking Lunge")
+                          if n not in blocked and _gear_ok(n, equipment)
+                          and (n != "Farmer Carry" or _has_equip(equipment, "farmer"))),
+                         "Walking Lunge")
+        cond_prx = {"Sled Push": "4×40yd", "Farmer Carry": "4×30m"}.get(cond_name, "4×20 steps")
         exercises = [
             SessionExercise(
                 sessionExerciseId=_id(), name="Speed Squat" if "Speed Squat" not in blocked else "Box Squat",
                 category=ExerciseCategory.MAIN,
-                prescription=f"10×2 @ {speed_squat}{unit}+bands", cues=EXERCISE_DB.get("Speed Squat", {}).get("cues", []),
+                prescription=sq_prx, cues=sq_cues,
                 targetSets=[TargetSet(setNumber=i, targetLoad=str(speed_squat), targetReps="2", setType="work") for i in range(1, 11)],
                 notes="EMOM — fast out of the hole"
             ),
@@ -728,15 +783,14 @@ def _build_de_lower(lifts: CurrentLifts, unit: str,
                 targetSets=[TargetSet(setNumber=i, targetLoad=str(speed_dl), targetReps="1", setType="work") for i in range(1, 9)],
             ),
             SessionExercise(
-                sessionExerciseId=_id(), name="Reverse Hyper", category=ExerciseCategory.ACCESSORY,
-                prescription="3×15-20",
+                sessionExerciseId=_id(), name=rh_name, category=ExerciseCategory.ACCESSORY,
+                prescription="3×15-20", cues=EXERCISE_DB.get(rh_name, {}).get("cues", []),
                 targetSets=[TargetSet(setNumber=i, targetReps="15-20", setType="work") for i in range(1, 4)],
             ),
             SessionExercise(
-                sessionExerciseId=_id(), name="Sled Push" if "Sled Push" not in blocked else "Farmer Carry",
-                category=ExerciseCategory.ACCESSORY,
-                prescription="4×40yd",
-                targetSets=[TargetSet(setNumber=i, targetReps="40yd", setType="work") for i in range(1, 5)],
+                sessionExerciseId=_id(), name=cond_name, category=ExerciseCategory.ACCESSORY,
+                prescription=cond_prx,
+                targetSets=[TargetSet(setNumber=i, targetReps=cond_prx.split("×", 1)[1], setType="work") for i in range(1, 5)],
             ),
         ]
     return _apply_progression(_filter_injured(exercises, injuries), ctx)
@@ -791,8 +845,10 @@ def _build_gpp(ctx: "ProgContext" = None) -> List[SessionExercise]:
         n_items = min(2, len(prefs))
         cardio = [_cardio_exercise(prefs[(gw - 1 + k) % len(prefs)]) for k in range(n_items)]
     else:
-        # No preference recorded — unchanged long-standing default.
-        cardio = [_cardio_exercise("sled_work")]
+        # No preference recorded — sled work only if the athlete has a sled;
+        # otherwise a no-equipment conditioning default.
+        default_key = "sled_work" if _has_equip(ctx.equipment if ctx else [], "sled") else "incline_walk"
+        cardio = [_cardio_exercise(default_key)]
     exercises = cardio + [
         SessionExercise(sessionExerciseId=_id(), name="Band Pull-Apart", category=ExerciseCategory.PREHAB, prescription="100 total",
             targetSets=[TargetSet(setNumber=1, targetReps="100 total", setType="work")]),
@@ -947,7 +1003,7 @@ def _build_re_lower(lifts: CurrentLifts, unit: str,
         ),
         SessionExercise(
             sessionExerciseId=_id(),
-            name="Hip Thrust" if "Hip Thrust" not in blocked else "GHR",
+            name="Hip Thrust" if "Hip Thrust" not in blocked else _with_gear("GHR", equipment),
             category=ExerciseCategory.SUPPLEMENTAL,
             prescription="4×12-15 — glute focus, pause and squeeze at the top",
             cues=EXERCISE_DB.get("Hip Thrust", {}).get("cues", []),
@@ -955,16 +1011,16 @@ def _build_re_lower(lifts: CurrentLifts, unit: str,
         ),
         SessionExercise(
             sessionExerciseId=_id(),
-            name="Bulgarian Split Squat" if "Bulgarian Split Squat" not in blocked else "Belt Squat",
+            name="Bulgarian Split Squat" if "Bulgarian Split Squat" not in blocked else _with_gear("Belt Squat", equipment),
             category=ExerciseCategory.ACCESSORY,
             prescription="3×10-12/side — control the descent, knees track over toes",
             targetSets=[TargetSet(setNumber=i, targetReps="10-12/side", setType="work") for i in range(1, 4)],
         ),
         SessionExercise(
-            sessionExerciseId=_id(), name="GHR",
+            sessionExerciseId=_id(), name=_with_gear("GHR", equipment),
             category=ExerciseCategory.SUPPLEMENTAL,
             prescription="3×8-12 — hamstring focus, control the eccentric",
-            cues=EXERCISE_DB.get("GHR", {}).get("cues", []),
+            cues=EXERCISE_DB.get(_with_gear("GHR", equipment), {}).get("cues", []),
             targetSets=[TargetSet(setNumber=i, targetReps="8-12", setType="work") for i in range(1, 4)],
         ),
         SessionExercise(
@@ -1005,7 +1061,9 @@ def _build_full_body(lifts: CurrentLifts, unit: str,
     lower_name = next((c for c in lower_candidates if c not in blocked), "Romanian Deadlift")
     lower_load = int(squat_max * 0.65) if ("Squat" in lower_name or "Split" in lower_name) else int(dl_max * 0.60)
 
-    carry_name = "Farmer Carry" if _has_equip(equipment, "farmer") else "Sled Push"
+    carry_name = ("Farmer Carry" if _has_equip(equipment, "farmer")
+                  else "Sled Push" if _has_equip(equipment, "sled")
+                  else "Walking Lunge")
 
     exercises = [
         SessionExercise(
@@ -1390,6 +1448,8 @@ class ProgContext:
     is_first_session_of_week: bool = False
     # Athlete's chosen cardio types (CARDIO_POOL keys); empty = default cardio
     cardio_prefs: list = _dc.field(default_factory=list)
+    # Specialty equipment labels from onboarding (for gear-gated defaults)
+    equipment: list = _dc.field(default_factory=list)
 
 
 def _blocked_set(injuries) -> set:
@@ -1463,7 +1523,7 @@ def _rotate_main(current_name, ctx: "ProgContext"):
     pool = ROTATION_POOLS.get(pat)
     if not pool or current_name not in pool:
         return None  # only rotate exercises that belong to a rotation pool
-    avail = [x for x in pool if x not in ctx.blocked]
+    avail = [x for x in pool if x not in ctx.blocked and _gear_ok(x, ctx.equipment)]
     if not avail:
         return None
     base = int(_hashlib.md5((ctx.plan_id + pat).encode()).hexdigest(), 16)
@@ -2110,6 +2170,7 @@ def generate_plan(intake: IntakeRequest, plan_id: Optional[str] = None) -> Annua
                     cardio_prefs=list(getattr(intake, 'cardioPreferences', None) or []),
                     recovery_volume_mult=_recovery_vol,
                     weaknesses=list(getattr(intake, 'primaryWeaknesses', None) or []),
+                    equipment=list(getattr(intake, 'specialtyEquipment', None) or []),
                 )
 
                 # Build sessions using real calendar day numbers (Mon=1...Fri=5)

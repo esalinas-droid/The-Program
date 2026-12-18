@@ -1431,6 +1431,9 @@ async def finish_session(body: dict, userId: str = Depends(get_current_user)):
             "userId":     userId,
             "date":       finish_date,
             "sessionId":  session_id,
+            # "tracker" finishes must not read as a completed PROGRAM day.
+            # Legacy clients send no mode; default "program" for back-compat.
+            "mode":       (body.get("mode") or "program"),
             "finishedAt": datetime.now(timezone.utc).isoformat(),
         }
         if duration_s is not None:
@@ -1468,6 +1471,7 @@ async def get_session_finished(date: str = None, userId: str = Depends(get_curre
         "date":      day,
         "finished":  bool(doc),
         "sessionId": (doc or {}).get("sessionId", ""),
+        "mode":      (doc or {}).get("mode", "program"),
         "durationSeconds": (doc or {}).get("durationSeconds", 0),
     }
 
@@ -2096,6 +2100,7 @@ def _generate_calendar_events(
         plan_start = _dt.strptime(plan.startDate[:10], "%Y-%m-%d")
     except Exception:
         plan_start = _dt.now()
+    plan_start_str = plan_start.strftime("%Y-%m-%d")
 
     events = []
     for phase in (plan.phases or []):
@@ -2114,6 +2119,11 @@ def _generate_calendar_events(
                     actual_date = week_monday + _td(days=_DAY_TO_OFFSET[day_name])
                     date_str = actual_date.strftime("%Y-%m-%d")
                     display_date = override_map.get(date_str, date_str)
+                    # A plan built mid-week starts mid-week: never emit sessions
+                    # dated before the program started, or the Schedule shows
+                    # them as "Not logged" and they count as missed.
+                    if display_date < plan_start_str:
+                        continue
                     # ── Completion check — mirrors Schedule page logic ─────────────────────
                     # Completed if: plan status, OR logs exist for this date,
                     # OR same session type was logged anywhere this week (today/past ONLY)
@@ -2186,7 +2196,7 @@ async def get_calendar_events(
     logged_by_date: dict = {}             # date → {session title → [exercise names]}
     all_user_logs = await db.log.find(
         user_filter,
-        {"date": 1, "sessionType": 1, "sessionTitle": 1, "exercise": 1, "_id": 0}
+        {"date": 1, "week": 1, "sessionType": 1, "sessionTitle": 1, "exercise": 1, "_id": 0}
     ).to_list(5000)
     for lg in all_user_logs:
         # Dates are "YYYY-MM-DD" strings from toISODate; normalize defensively
@@ -2194,12 +2204,15 @@ async def get_calendar_events(
         d = str(lg.get("date") or "")[:10]
         if not d:
             continue
-        logged_dates.add(d)
-        st = lg.get("sessionType")
-        if st:
-            if d not in logged_date_to_types:
-                logged_date_to_types[d] = set()
-            logged_date_to_types[d].add(st)
+        # Week-0 tracker ("Free Session") logs never complete a PLAN event —
+        # they still render as their own synthetic events via logged_by_date.
+        if lg.get("week") != 0:
+            logged_dates.add(d)
+            st = lg.get("sessionType")
+            if st:
+                if d not in logged_date_to_types:
+                    logged_date_to_types[d] = set()
+                logged_date_to_types[d].add(st)
         _title = lg.get("sessionTitle") or "Logged Workout"
         _names = logged_by_date.setdefault(d, {}).setdefault(_title, [])
         _ex = lg.get("exercise")
@@ -2210,9 +2223,14 @@ async def get_calendar_events(
     # logged sets. Completion lives in db.session_finishes — the plan's session
     # status is never read or written for this.
     _finish_rows = await db.session_finishes.find(
-        {"userId": userId}, {"date": 1, "_id": 0}
+        {"userId": userId}, {"date": 1, "mode": 1, "_id": 0}
     ).to_list(5000)
-    finished_dates = {str(r.get("date") or "")[:10] for r in _finish_rows if r.get("date")}
+    # A tracker-mode finish must not complete a plan event.
+    finished_dates = {
+        str(r.get("date") or "")[:10]
+        for r in _finish_rows
+        if r.get("date") and r.get("mode") != "tracker"
+    }
 
     all_events = []
     if plan:
@@ -3232,10 +3250,18 @@ async def get_week_stats(
     """Return weekly training stats. When start_date + end_date provided, query by date
     range (preferred — matches Schedule page). Falls back to week-number query."""
     user_filter = _user_or_orphan(userId)
+    profile = await db.profile.find_one({"userId": userId})
+    free_mode = ((profile or {}).get("training_mode") or "program") == "free"
 
     if start_date and end_date:
         # Date-range query — same data source as Schedule page
         query = {**user_filter, "date": {"$gte": start_date, "$lte": end_date}}
+        if not free_mode:
+            # Tracker-mode logs are stamped week 0 ("Free Session") and must
+            # not earn program-week credit or move the averages: a couple of
+            # tracker sets logged the same day would otherwise show up as a
+            # completed program session with their RPE as the weekly effort.
+            query["week"] = {"$ne": 0}
     else:
         # Legacy week-number query
         query = {**user_filter, "week": week_num}
@@ -3257,8 +3283,7 @@ async def get_week_stats(
     session_dates = set(d.get("date") for d in docs if d.get("date"))
     sessions_completed = len(session_dates)
 
-    # Pull sessions_planned from user profile
-    profile = await db.profile.find_one({"userId": userId})
+    # Pull sessions_planned from user profile (fetched above)
     sessions_planned = int(profile.get("trainingDaysCount", 4)) if profile else 4
 
     return {
@@ -7388,8 +7413,10 @@ async def rebuild_plan(intake: _IntakeRequest, userId: str = Depends(get_current
     await _save_plan_to_db(plan, user_id)
     print(f"[REBUILD] Plan saved: '{plan.planName}' for userId: {user_id}")
 
-    # Update profile fields — intentionally NOT touching currentWeek, programStartDate,
-    # or any history-adjacent fields.
+    # Update profile fields. History (logs, PRs, streaks) is preserved, but the
+    # program anchor (programStartDate / currentWeek) is reset below to the new
+    # plan — otherwise Settings shows a blank start date and days before the
+    # rebuild read as missed sessions.
     injury_flags = [i for i in (intake.injuries or []) if i and i.lower() not in ("none", "")]
     profile_update = {
         "goal": intake.goal,
@@ -7419,7 +7446,22 @@ async def rebuild_plan(intake: _IntakeRequest, userId: str = Depends(get_current
         default_days = _PREFERRED_DAY_DEFAULTS.get(intake.frequency, [])
         if default_days:
             profile_update["preferredDays"] = default_days
+    # A rebuild starts a NEW program: anchor the profile to it so Settings
+    # shows a start date and week counting restarts from this plan.
+    profile_update["programStartDate"] = (
+        str(getattr(plan, "startDate", "") or "")[:10]
+        or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    )
+    profile_update["currentWeek"] = 1
     await db.profile.update_one({"userId": user_id}, {"$set": profile_update}, upsert=True)
+
+    # Backfill zero-valued tracked lifts from the rebuild's intake maxes so
+    # Track's Estimated Max cards reflect the numbers the plan was built from.
+    try:
+        _intake_lifts = {k: v for k, v in (intake.lifts.model_dump() if getattr(intake, "lifts", None) else {}).items() if v}
+        await _create_default_tracked_lifts(user_id, intake.goal or "strength", db, base_prs=_intake_lifts)
+    except Exception as _tl_err:
+        logger.warning(f"[REBUILD] Could not seed tracked lifts: {_tl_err}")
 
     # Log the rebuild to changelog
     _prog_store["changes"].append(ProgramChange(
@@ -7664,11 +7706,45 @@ async def upload_medical(body: UploadRequest, userId: str = Depends(get_current_
 
 
 # ─── Goal-Based Default Tracked Lifts ────────────────────────────────────────
-async def _create_default_tracked_lifts(user_id: str, goal: str, database) -> None:
-    """Create default tracked lifts based on user goal during onboarding. Idempotent."""
+# Intake asks for four 1RMs; map them onto the default tracked-lift names so
+# Track's "Estimated Max" cards start from the athlete's own numbers instead
+# of "No data". Variations (SSB, axle, etc.) are deliberately NOT mapped — an
+# intake back-squat max is not an SSB box-squat max.
+_INTAKE_LIFT_MAP = {
+    "Back Squat":              "squat",
+    "Bench Press":             "bench",
+    "Conventional Deadlift":   "deadlift",
+    "Overhead Press":          "ohp",
+    "Overhead Press (Barbell)": "ohp",
+}
+
+
+async def _create_default_tracked_lifts(user_id: str, goal: str, database, base_prs: dict = None) -> None:
+    """Create default tracked lifts based on user goal during onboarding,
+    seeded from the intake maxes where the names line up. Idempotent: when
+    lifts already exist (e.g. a rebuild), only zero-valued auto rows are
+    backfilled from the intake maxes — logged bests are never overwritten."""
+    base_prs = {
+        k: float(v) for k, v in (base_prs or {}).items()
+        if isinstance(v, (int, float)) and v > 0
+    }
+    now = datetime.now(timezone.utc)
+    today_str = now.strftime("%Y-%m-%d")
     existing = await database.tracked_lifts.count_documents({"userId": user_id})
     if existing > 0:
-        return  # Already has lifts — do not overwrite
+        if base_prs:
+            for name, key in _INTAKE_LIFT_MAP.items():
+                w = base_prs.get(key)
+                if not w:
+                    continue
+                await database.tracked_lifts.update_one(
+                    {"userId": user_id, "exercise": name,
+                     "bestE1rm": {"$in": [0, 0.0, None]}},
+                    {"$set": {"bestWeight": w, "bestReps": 1, "bestE1rm": w,
+                              "lastDate": today_str, "source": "intake",
+                              "updatedAt": now}},
+                )
+        return  # Already has lifts — never overwrite logged bests
     GOAL_DEFAULTS = {
         "strongman": {
             "featured": [
@@ -7726,19 +7802,26 @@ async def _create_default_tracked_lifts(user_id: str, goal: str, database) -> No
             {"exercise": "Overhead Press", "category": "Powerlifting"},
         ],
     }
-    now = datetime.now(timezone.utc)
+    def _seed_fields(exercise_name: str) -> dict:
+        w = base_prs.get(_INTAKE_LIFT_MAP.get(exercise_name, ""), 0)
+        if w:
+            return {"bestWeight": w, "bestReps": 1, "bestE1rm": w,
+                    "lastDate": today_str, "source": "intake"}
+        return {"bestWeight": 0.0, "bestReps": 1, "bestE1rm": 0.0,
+                "lastDate": None, "source": "auto"}
+
     lifts_to_insert = []
     for lift in config.get("featured", []):
         lifts_to_insert.append({
             "userId": user_id, "exercise": lift["exercise"], "category": lift["category"],
-            "bestWeight": 0.0, "bestReps": 1, "bestE1rm": 0.0, "lastDate": None,
-            "isFeatured": True, "source": "auto", "createdAt": now, "updatedAt": now,
+            **_seed_fields(lift["exercise"]),
+            "isFeatured": True, "createdAt": now, "updatedAt": now,
         })
     for lift in config.get("also_track", []):
         lifts_to_insert.append({
             "userId": user_id, "exercise": lift["exercise"], "category": lift["category"],
-            "bestWeight": 0.0, "bestReps": 1, "bestE1rm": 0.0, "lastDate": None,
-            "isFeatured": False, "source": "auto", "createdAt": now, "updatedAt": now,
+            **_seed_fields(lift["exercise"]),
+            "isFeatured": False, "createdAt": now, "updatedAt": now,
         })
     if lifts_to_insert:
         await database.tracked_lifts.insert_many(lifts_to_insert)
@@ -7857,12 +7940,24 @@ async def submit_intake_rag(intake: _IntakeRequest, userId: str = Depends(get_cu
         default_days = _PREFERRED_DAY_DEFAULTS.get(intake.frequency, [])
         if default_days:
             profile_update["preferredDays"] = default_days
+    # Anchor the profile to the new program so Settings shows a start date
+    # and week counting starts from this plan.
+    profile_update["programStartDate"] = (
+        str(getattr(plan, "startDate", "") or "")[:10]
+        or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    )
+    profile_update["currentWeek"] = 1
     # Always upsert — creates profile for new users, updates existing users
     await db.profile.update_one({"userId": user_id}, {"$set": profile_update}, upsert=True)
 
     # Create default tracked lifts based on goal (idempotent — skips if already exists)
     try:
-        await _create_default_tracked_lifts(user_id, intake.goal or "strength", db)
+        _intake_lifts = {}
+        try:
+            _intake_lifts = {k: v for k, v in (intake.lifts.model_dump() if intake.lifts else {}).items() if v}
+        except Exception:
+            _intake_lifts = {}
+        await _create_default_tracked_lifts(user_id, intake.goal or "strength", db, base_prs=_intake_lifts)
     except Exception as _tl_err:
         logger.warning(f"[INTAKE] Could not create default tracked lifts: {_tl_err}")
 

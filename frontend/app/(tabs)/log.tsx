@@ -1044,7 +1044,9 @@ export default function ScheduleScreen() {
         }
         if (!finishedToday) {
           try {
-            finishedToday = !!(await programApi.getSessionFinished(today))?.finished;
+            const remoteFin = await programApi.getSessionFinished(today);
+            // A tracker-mode finish is not a completed PROGRAM session.
+            finishedToday = !!remoteFin?.finished && remoteFin?.mode !== 'tracker';
           } catch {
             // Offline or endpoint unavailable — the local answer stands.
           }
@@ -1060,9 +1062,12 @@ export default function ScheduleScreen() {
         console.warn('[Schedule] WARNING: Calendar has events but NO log entries found. Possible userId mismatch or date issue.');
       }
 
-      // Build logs-by-date map
+      // Build logs-by-date map. This path is program mode only (free mode
+      // returned early above), so week-0 tracker logs are excluded — a couple
+      // of tracker sets must not mark a program day as completed.
       const logsByDate: Record<string, any[]> = {};
       for (const lg of allLogs) {
+        if ((lg.week ?? 1) === 0) continue;
         if (!logsByDate[lg.date]) logsByDate[lg.date] = [];
         logsByDate[lg.date].push(lg);
       }
@@ -1071,7 +1076,8 @@ export default function ScheduleScreen() {
       // Handles the case where a user trains Heavy Lower on Wed instead of the
       // planned Mon: the Monday card still shows as "completed".
       const completedSessionTypes = new Set<string>(
-        allLogs.map((l: any) => l.sessionType || '').filter(Boolean)
+        allLogs.filter((l: any) => (l.week ?? 1) !== 0)
+               .map((l: any) => l.sessionType || '').filter(Boolean)
       );
 
       // Log matches for debugging

@@ -499,14 +499,14 @@ const SESSION_OBJECTIVES: Record<string, string> = {
   'Heavy Upper':            'Build to a top set on a pressing variation. Add supplemental and accessory volume.',
   'Heavy Lower':            'Build to a top set on a lower body pattern. Build posterior chain supplemental volume.',
   'Speed Upper':            'Speed work at 50–60% of max. 8–10 sets of 3. Focus on bar speed and lockout.',
-  'Speed Lower':            'Speed squats and pulls at 55–60%. 10–12 sets of 2. Explosive hip drive.',
+  'Speed Lower':            'Speed squats at ~55% and speed pulls at ~65%. Low reps, many sets. Explosive hip drive.',
   'Recovery / Conditioning':'Light aerobic conditioning. Maintain movement quality. Keep intensity low.',
   'Event Training':         'Event day. Train the implements themselves — technique and confidence before load.',
   // ── Legacy (backward-compatible for existing saved plans) ─────────────────
   'Max Effort Upper':       'Build to a top set on a pressing variation. Add support and accessory volume.',
   'Max Effort Lower':       'Build to a top set on a lower body pattern. Build posterior chain support volume.',
   'Dynamic Effort Upper':   'Speed work at 50–60% of max. 8–10 sets of 3. Focus on bar speed and lockout.',
-  'Dynamic Effort Lower':   'Speed squats and pulls at 55–60%. 10–12 sets of 2. Explosive hip drive.',
+  'Dynamic Effort Lower':   'Speed squats at ~55% and speed pulls at ~65%. Low reps, many sets. Explosive hip drive.',
   'Event Day':              'Strongman event training. Prioritize technique and confidence across all implements.',
   'Boxing / Recovery':      'Light aerobic conditioning. Maintain movement quality. Keep intensity low.',
 };
@@ -3217,6 +3217,9 @@ export default function TodayScreen() {
   const workoutStartedAtRef = useRef<number | null>(null);
   useEffect(() => { workoutStartedAtRef.current = workoutStartedAt; }, [workoutStartedAt]);
   const workoutLastLogAtRef = useRef(0);
+  // Which mode the current stopwatch anchor belongs to — a tracker workout's
+  // clock must never carry over into program mode (or vice versa).
+  const workoutTimerModeRef = useRef<string | null>(null);
 
   // Rest period selector state
   const [exerciseRestDurations, setExerciseRestDurations] = useState<Record<string, number>>({});
@@ -3259,7 +3262,8 @@ export default function TodayScreen() {
   const SET_VALUES_KEY      = 'today_set_values';
   const LOGGED_SETS_KEY     = 'today_logged_sets';
   const ADDED_SETS_KEY      = 'today_added_sets';
-  const FINISHED_DATE_KEY   = 'today_finished_date';
+  const FINISHED_DATE_KEY   = 'today_finished_date';           // program-mode finish
+  const TRACKER_FINISHED_DATE_KEY = 'tracker_finished_date';    // tracker-mode finish
   const FIELD_OVERRIDES_KEY = 'today_field_overrides'; // P2b: "just today" field choices
   const ADDED_EXERCISES_KEY = 'today_added_exercises'; // exercises added via "Add Exercise"
   const SKIPPED_EXERCISES_KEY = 'today_skipped_exercises'; // today-only prescribed skip list (coach REMOVE/SWAP)
@@ -3276,16 +3280,19 @@ export default function TodayScreen() {
    * server call is what makes the answer survive a reinstall and show up on a
    * second device — the local key only ever knew about one phone.
    */
-  const markFinishedToday = useCallback((sessionIdForToday: string = '', durationSeconds?: number) => {
+  const markFinishedToday = useCallback((sessionIdForToday: string = '', durationSeconds?: number, mode: 'program' | 'tracker' = 'program') => {
     const day = getLocalDateString();
-    AsyncStorage.setItem(FINISHED_DATE_KEY, day).catch(() => {});
-    programApi.finishSession(sessionIdForToday, day, durationSeconds)
+    // A tracker finish lives under its own key so the program's Today page
+    // never reads a tracker session as "program day DONE" (and vice versa).
+    AsyncStorage.setItem(mode === 'tracker' ? TRACKER_FINISHED_DATE_KEY : FINISHED_DATE_KEY, day).catch(() => {});
+    programApi.finishSession(sessionIdForToday, day, durationSeconds, mode)
       .catch(err => console.warn('[Today] Could not record finish on the server:', err));
   }, []);
 
   /** The athlete logged or added another set, so the day is no longer finished. */
   const clearFinishedToday = useCallback(() => {
     AsyncStorage.removeItem(FINISHED_DATE_KEY).catch(() => {});
+    AsyncStorage.removeItem(TRACKER_FINISHED_DATE_KEY).catch(() => {});
     programApi.unfinishSession(getLocalDateString())
       .catch(err => console.warn('[Today] Could not reopen the day on the server:', err));
   }, []);
@@ -3303,11 +3310,23 @@ export default function TodayScreen() {
       workoutStartedAtRef.current = now;
       setWorkoutStartedAt(now);
     }
+    workoutTimerModeRef.current = trainingModeRef.current ?? 'program';
     AsyncStorage.setItem(WORKOUT_TIMER_KEY, JSON.stringify({
       date: getLocalDateString(),
+      mode: workoutTimerModeRef.current,
       startedAt: workoutStartedAtRef.current,
       lastLogAt: now,
     })).catch(() => {});
+  }, []);
+
+  /** Drop the day's stopwatch anchor (used when the training mode changes). */
+  const resetWorkoutAnchor = useCallback(() => {
+    workoutStartedAtRef.current = null;
+    workoutLastLogAtRef.current = 0;
+    workoutTimerModeRef.current = null;
+    setWorkoutStartedAt(null);
+    setWorkoutElapsedSecs(0);
+    AsyncStorage.removeItem(WORKOUT_TIMER_KEY).catch(() => {});
   }, []);
 
   /**
@@ -3336,6 +3355,7 @@ export default function TodayScreen() {
         if (parsed?.date === getLocalDateString() && typeof parsed.startedAt === 'number') {
           workoutStartedAtRef.current = parsed.startedAt;
           workoutLastLogAtRef.current = typeof parsed.lastLogAt === 'number' ? parsed.lastLogAt : parsed.startedAt;
+          workoutTimerModeRef.current = parsed.mode ?? null;
           setWorkoutStartedAt(parsed.startedAt);
         } else {
           AsyncStorage.removeItem(WORKOUT_TIMER_KEY).catch(() => {});
@@ -3889,7 +3909,7 @@ export default function TodayScreen() {
           // NOTE: ADDED_EXERCISES_KEY is intentionally NOT wiped here — it carries
           // its own date and must survive a cold start even when the user added an
           // exercise but logged no sets (so LOGGED_SETS_KEY never got written).
-          await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, FINISHED_DATE_KEY, FIELD_OVERRIDES_KEY]);
+          await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, FINISHED_DATE_KEY, TRACKER_FINISHED_DATE_KEY, FIELD_OVERRIDES_KEY]);
           setSetValues({});
         } else {
           // Same-day data — restore both setValues and loggedSets.
@@ -3914,7 +3934,7 @@ export default function TodayScreen() {
           // next cold start doesn't need the network.
           try {
             const remote = await programApi.getSessionFinished(todayStr);
-            if (remote?.finished) {
+            if (remote?.finished && remote?.mode !== 'tracker') {
               setSessionFinished(true);
               AsyncStorage.setItem(FINISHED_DATE_KEY, todayStr).catch(() => {});
             }
@@ -4058,6 +4078,9 @@ export default function TodayScreen() {
         // same way onRefresh does, so THIS pass falls through to the full rebuild
         // and adopts the new mode. No per-day AsyncStorage keys are touched.
         const modeEarly: 'program' | 'free' = profEarly?.training_mode === 'free' ? 'free' : 'program';
+        if (workoutTimerModeRef.current && workoutTimerModeRef.current !== modeEarly) {
+          resetWorkoutAnchor();
+        }
         if (trainingModeRef.current !== null && modeEarly !== trainingModeRef.current) {
           console.log('[Today] Training mode changed →', modeEarly, '— forcing full rebuild');
           initialLoadDone.current = false;
@@ -4155,7 +4178,10 @@ export default function TodayScreen() {
         try {
           const logsResp = await logApi.list({ startDate: todayStr, endDate: todayStr });
           const allLogs = Array.isArray(logsResp) ? logsResp : (logsResp?.logs || []);
-          const todayLogs = allLogs;
+          // Tracker ("Free Session") logs are stamped week 0 — never match
+          // them against today's program exercises (a tracker plank set must
+          // not mark the program's plank set as logged).
+          const todayLogs = allLogs.filter((lg: any) => (lg.week ?? 1) !== 0);
 
           // Build per-exercise lookup: name -> list of entries; name -> setIndex->backendId
           const logsByEx = new Map<string, any[]>();
@@ -4288,6 +4314,12 @@ export default function TodayScreen() {
             setLogEntryIds(prev => ({ ...prev, ...tEntryIds }));
             setNotesByExercise(tNotes);
             if (tExs.length > 0) setExpanded(new Set([tExs[0].id]));
+            // Tracker finish lives under its own key — a program finish must
+            // not read as tracker-complete, and vice versa.
+            try {
+              const trackerFinished = await AsyncStorage.getItem(TRACKER_FINISHED_DATE_KEY);
+              setSessionFinished(trackerFinished === todayStr);
+            } catch {}
           } catch { setTrackerLogs([]); setTrackerExercises([]); setTrackerSessionGroups([]); }
           finally { setTrackerLogsLoading(false); }
           return;
@@ -4297,7 +4329,7 @@ export default function TodayScreen() {
 
       // ── Step F: Clear stale AsyncStorage data when a new workout day starts ──
       if (lastLoadDate.current && lastLoadDate.current !== todayStr) {
-        await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, FINISHED_DATE_KEY, ADDED_EXERCISES_KEY, SWAPS_KEY]).catch(() => {});
+        await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, FINISHED_DATE_KEY, TRACKER_FINISHED_DATE_KEY, ADDED_EXERCISES_KEY, SWAPS_KEY]).catch(() => {});
         setSetValues({});
         setLoggedSets(new Set());
         setLogEntryIds({});
@@ -4316,6 +4348,9 @@ export default function TodayScreen() {
       // B1 fix: never fall back to 'program' while profile is loading.
       // Set the ACTUAL mode from profile, then mark profileLoaded.
       const mode = (prof?.training_mode as 'program' | 'free') ?? 'program';
+      if (workoutTimerModeRef.current && workoutTimerModeRef.current !== mode) {
+        resetWorkoutAnchor();
+      }
       setTrainingMode(mode);
       setProfileLoaded(true);
 
@@ -4466,7 +4501,8 @@ export default function TodayScreen() {
             const todayStr  = getLocalDateString();
             const logsResp  = await logApi.list({ startDate: todayStr, endDate: todayStr });
             const allLogs   = Array.isArray(logsResp) ? logsResp : (logsResp?.logs || []);
-            const todayLogs = allLogs;
+            // Week-0 tracker logs must not match program exercises.
+            const todayLogs = allLogs.filter((lg: any) => (lg.week ?? 1) !== 0);
 
             // Build per-exercise lookup: setIndex-based first, count-based fallback
             const logsByEx = new Map<string, any[]>();
@@ -4997,7 +5033,9 @@ export default function TodayScreen() {
 
   // Session header values
   const block        = getBlock(week);
-  const blockLabel   = BLOCK_LABELS[block] || `BLOCK ${block}`;
+  // Prefer the REAL phase name from the athlete's plan (what Roadmap shows);
+  // the hardcoded 7-block labels are only a fallback for plan-less sessions.
+  const blockLabel   = (((apiSession as any)?.phase as string) || BLOCK_LABELS[block] || `BLOCK ${block}`).toUpperCase();
   const dayNum       = DAY_NUM[todayName] || 1;
   const sessionType  = apiSession?.session?.sessionType || todaySession?.sessionType || 'Heavy Upper';
   const sessionObj   = SESSION_OBJECTIVES[sessionType] || todaySession?.intentRPETarget || '';
@@ -5130,10 +5168,12 @@ export default function TodayScreen() {
         const payloadCalories = hasCal
           ? (parseFloat((currentVals as any)?.calories ?? '') || undefined)
           : undefined;
-        // BUG 1 fix: use entered RPE value; fall back to 7 if field present but blank; 7 if no RPE field
+        // Use entered RPE; fall back to 7 only when the field exists but is
+        // blank. An exercise with NO RPE field (planks, carries, cardio) logs
+        // rpe 0 = "not entered", so averages never show an effort nobody gave.
         const payloadRpe = hasRpe
           ? (parseFloat((currentVals as any)?.rpe ?? '') || 7)
-          : 7;
+          : 0;
 
         // Derive prescriptionType for analytics (informational — not used for e1RM)
         const prescriptionType = hasTime && !hasReps ? 'timed'
@@ -5379,7 +5419,7 @@ export default function TodayScreen() {
       sets:       1,
       weight:     flags.hasWeight ? (parseFloat((vals as any)?.weight ?? '') || 0) : 0,
       reps:       flags.hasReps   ? (parseInt((vals as any)?.reps     ?? '') || 0) : 0,
-      rpe:        flags.hasRpe    ? (parseFloat((vals as any)?.rpe    ?? '') || 7) : 7,
+      rpe:        flags.hasRpe    ? (parseFloat((vals as any)?.rpe    ?? '') || 7) : 0, // 0 = no RPE field on this exercise
       pain:       0,
       completed:  'yes',
       category:   ex?.category,
@@ -6025,7 +6065,7 @@ export default function TodayScreen() {
     });
     setShowSessionComplete(true);
     setSessionFinished(true);
-    markFinishedToday('', trackerWorkoutDuration);
+    markFinishedToday('', trackerWorkoutDuration, 'tracker');
   };
 
   const handleFinish = async () => {
@@ -6270,7 +6310,7 @@ export default function TodayScreen() {
     const setWeightUnit     = (currentVals as any)?.weightUnit || (profileUnits === 'kgs' ? 'kg' : 'lb');
     const payloadWeight     = hasWeight ? (parseFloat((currentVals as any)?.weight     ?? '') || 0) : 0;
     const payloadReps       = hasReps   ? (parseInt((currentVals as any)?.reps         ?? '') || 0) : 0;
-    const payloadRpe        = hasRpe    ? (parseFloat((currentVals as any)?.rpe        ?? '') || 7) : 7;
+    const payloadRpe        = hasRpe    ? (parseFloat((currentVals as any)?.rpe        ?? '') || 7) : 0; // 0 = no RPE field
     const payloadElapsed    = hasTime   ? (parseFloat((currentVals as any)?.timeElapsed ?? '') || undefined) : undefined;
     const payloadDistance   = hasDist   ? (parseFloat((currentVals as any)?.distance   ?? '') || undefined) : undefined;
     const payloadCalories   = hasCal    ? (parseFloat((currentVals as any)?.calories   ?? '') || undefined) : undefined;

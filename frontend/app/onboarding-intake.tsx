@@ -19,6 +19,26 @@ import { programApi, profileApi, uploadApi, planApi } from '../src/utils/api';
 import { getLocalDateString } from '../src/utils/dateHelpers';
 import { getStoredUser, getAuthToken, storeUser } from '../src/utils/auth';
 
+// Alert.alert is a no-op on react-native-web, so on web fall back to
+// window.alert / window.confirm and still run the button callbacks.
+type AlertButton = { text: string; style?: 'default' | 'cancel' | 'destructive'; onPress?: () => void };
+const webSafeAlert = (title: string, message?: string, buttons?: AlertButton[]) => {
+  if (Platform.OS === 'web') {
+    const body = message ? `${title}\n\n${message}` : title;
+    if (buttons && buttons.length > 1) {
+      const confirmBtn = buttons.find(b => b.style !== 'cancel') || buttons[buttons.length - 1];
+      const cancelBtn = buttons.find(b => b.style === 'cancel');
+      if (window.confirm(body)) confirmBtn?.onPress?.();
+      else cancelBtn?.onPress?.();
+    } else {
+      window.alert(body);
+      buttons?.[0]?.onPress?.();
+    }
+    return;
+  }
+  Alert.alert(title, message, buttons);
+};
+
 // ── Competition-date helpers ──────────────────────────────────────────────────
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const isoDaysFromNow = (days: number): string => {
@@ -488,7 +508,7 @@ export default function OnboardingIntake() {
           if (p.gymTypes?.length) setGymTypes(p.gymTypes);
         };
         if (hadSituational) {
-          Alert.alert(
+          webSafeAlert(
             'Use your previous answers?',
             'Want to pre-fill what you told us last time about weaknesses, equipment, injuries, and where you train? You can still change anything.',
             [
@@ -841,7 +861,7 @@ export default function OnboardingIntake() {
           onboardingComplete: true,
         } as any);
 
-        Alert.alert(
+        webSafeAlert(
           'Program Rebuilt! 🎉',
           'Your new workout plan is ready. All training history, PRs, streaks, and logs are preserved.',
           [{ text: "Let's Go", onPress: () => router.replace('/(tabs)') }]
@@ -951,7 +971,7 @@ export default function OnboardingIntake() {
       console.error('[Onboarding] ❌ ERROR in handleComplete:', _error);
       console.error('[Onboarding] Error message:', _error?.message);
       console.error('[Onboarding] Error stack:', _error?.stack);
-      Alert.alert(
+      webSafeAlert(
         'Onboarding Error',
         _error?.message || 'Failed to generate program. Please try again.',
         [{ text: 'OK' }],
@@ -1700,7 +1720,7 @@ export default function OnboardingIntake() {
     try {
       if (source === 'camera') {
         const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (!perm.granted) { Alert.alert('Camera Permission', 'Please enable camera access in Settings.'); return; }
+        if (!perm.granted) { webSafeAlert('Camera Permission', 'Please enable camera access in Settings.'); return; }
       }
       const result = source === 'camera'
         ? await ImagePicker.launchCameraAsync({ quality: 0.8 })
