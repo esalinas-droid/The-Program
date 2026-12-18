@@ -105,7 +105,7 @@ async def _send_welcome_email(email: str, name: str) -> None:
                     calendar and start training.
                   </p>
                   <div style="margin-top:32px;text-align:center">
-                    <a href="https://theprogram.app" style="background:#C9A84C;color:#0A0A0C;padding:14px 32px;border-radius:8px;font-weight:700;text-decoration:none;font-size:16px">
+                    <a href="https://theprogramapp.com" style="background:#C9A84C;color:#0A0A0C;padding:14px 32px;border-radius:8px;font-weight:700;text-decoration:none;font-size:16px">
                       Open The Program
                     </a>
                   </div>

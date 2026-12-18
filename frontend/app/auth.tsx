@@ -364,11 +364,11 @@ export default function AuthScreen() {
 
         <View style={[s.legalWrap, { marginBottom: insets.bottom + 16 }]}>
           <Text style={s.legalText}>By continuing, you agree to our </Text>
-          <TouchableOpacity onPress={() => Linking.openURL('https://theprogram.app/terms')} accessibilityRole="link" accessibilityLabel="Terms of Service">
+          <TouchableOpacity onPress={() => Linking.openURL('https://theprogramapp.com/terms')} accessibilityRole="link" accessibilityLabel="Terms of Service">
             <Text style={s.legalLink}>Terms of Service</Text>
           </TouchableOpacity>
           <Text style={s.legalText}> and </Text>
-          <TouchableOpacity onPress={() => Linking.openURL('https://theprogram.app/privacy')} accessibilityRole="link" accessibilityLabel="Privacy Policy">
+          <TouchableOpacity onPress={() => Linking.openURL('https://theprogramapp.com/privacy')} accessibilityRole="link" accessibilityLabel="Privacy Policy">
             <Text style={s.legalLink}>Privacy Policy</Text>
           </TouchableOpacity>
           <Text style={s.legalText}>.</Text>

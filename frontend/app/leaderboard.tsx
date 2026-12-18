@@ -99,7 +99,7 @@ function GroupModal({ visible, onClose, userName }: { visible: boolean; onClose:
   const handleShare = async () => {
     try {
       await Share.share({
-        message: `I'm training with The Program — join my group with code ${myCode}. Download: theprogram.app`,
+        message: `I'm training with The Program — join my group with code ${myCode}. Download: theprogramapp.com`,
       });
     } catch (e) {
       console.warn('[Leaderboard] Share failed:', e);
