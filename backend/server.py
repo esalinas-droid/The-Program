@@ -4676,6 +4676,35 @@ async def _migrate_session_exercise_ids():
         logger.warning(f"[MIGRATION] sessionExerciseId backfill failed: {e}")
 
 
+async def _run_migration_once(name: str, fn) -> None:
+    """Run a startup migration once per database instead of once per boot.
+
+    The chain below loads whole collections (saved_plans holds complete
+    year-plan documents; one step keeps two copies plus 50K log entries in
+    memory at once), which tipped the production container over its memory
+    ceiling during cold boot (Dec 2026 deploy OOM). Every migration is an
+    idempotent backfill that has long since completed on the live database,
+    so after one successful run it is recorded in db.migrations_run and
+    skipped on later boots. A fresh database still runs everything once,
+    and a failed run is NOT recorded, so it retries on the next boot.
+    """
+    try:
+        if await db.migrations_run.find_one({"name": name}):
+            logger.info("[MIGRATION] %s already ran on this database — skipped", name)
+            return
+    except Exception:
+        pass  # can't read the flag — run the migration as every boot used to
+    await fn()
+    try:
+        await db.migrations_run.update_one(
+            {"name": name},
+            {"$set": {"name": name, "ranAt": datetime.now().isoformat()}},
+            upsert=True,
+        )
+    except Exception as exc:
+        logger.warning("[MIGRATION] could not record %s as run: %s", name, exc)
+
+
 @app.on_event("startup")
 async def load_models():
     global _openai_client, _supabase_client
@@ -4687,22 +4716,19 @@ async def load_models():
         os.environ.get('SUPABASE_KEY', '')
     )
     logger.info("Supabase client initialized.")
-    # Run one-time migration to backfill orphan log entries with userId
+    # Orphan-log backfill keeps its own env gate (ENABLE_ORPHAN_MIGRATION):
+    # it is a no-op unless explicitly enabled, and marking it "ran" while
+    # disabled would stop a later enable from ever running it.
     await _migrate_log_entries_add_userid()
-    # Run migration to canonicalize exercise names in tracked_lifts and log entries
-    await _migrate_exercise_names()
-    # Backfill training_mode='program' on all existing onboarded profiles
-    await _migrate_training_mode()
-    # Fix D: sync preferredDays with trainingDaysCount for all existing profiles
-    await _migrate_preferred_days()
-    # Backfill plan name/status/createdAt and log planId attribution
-    await _migrate_plans_status()
-    # Backfill lastActiveWeek on active plans that pre-date the multi-program schema
-    await _migrate_last_active_week()
-    # Backfill sessionExerciseId for exercises in saved plans that have empty IDs
-    await _migrate_session_exercise_ids()
-    # C3: Backfill standard warmup/cooldown exercises for all existing plans
-    await _migrate_warmup_cooldown()
+    # Each remaining backfill runs once per database, then is skipped (see
+    # _run_migration_once) — they were the cold-boot memory spike.
+    await _run_migration_once("exercise_names", _migrate_exercise_names)
+    await _run_migration_once("training_mode", _migrate_training_mode)
+    await _run_migration_once("preferred_days", _migrate_preferred_days)
+    await _run_migration_once("plans_status", _migrate_plans_status)
+    await _run_migration_once("last_active_week", _migrate_last_active_week)
+    await _run_migration_once("session_exercise_ids", _migrate_session_exercise_ids)
+    await _run_migration_once("warmup_cooldown", _migrate_warmup_cooldown)
     # Document parser capability check (Prompt 7A)
     try:
         from document_parser import check_parse_capabilities
