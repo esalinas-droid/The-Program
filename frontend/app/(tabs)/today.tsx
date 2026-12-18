@@ -8213,7 +8213,7 @@ export default function TodayScreen() {
               {prCelebration && <Text style={{ fontSize: 14, color: '#4DCEA6', marginTop: 4 }}>+{prCelebration.e1rm - prCelebration.previousBest} lbs improvement</Text>}
             </>
           )}
-          <Text style={{ fontSize: 11, color: '#444', marginTop: 40 }}>Coached by The Program · theprogram.app</Text>
+          <Text style={{ fontSize: 11, color: '#444', marginTop: 40 }}>Coached by The Program · theprogramapp.com</Text>
         </View>
       </View>
 
@@ -8233,7 +8233,7 @@ export default function TodayScreen() {
               <Text style={{ fontSize: 11, color: '#555' }}>VOLUME</Text>
             </View>
           </View>
-          <Text style={{ fontSize: 11, color: '#444', marginTop: 40 }}>Coached by The Program · theprogram.app</Text>
+          <Text style={{ fontSize: 11, color: '#444', marginTop: 40 }}>Coached by The Program · theprogramapp.com</Text>
         </View>
       </View>
 
