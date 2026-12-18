@@ -124,7 +124,7 @@ export default function SettingsScreen() {
   const [authUser,       setAuthUser]       = useState<{ email?: string; name?: string } | null>(null);
   const [loading,        setLoading]        = useState(true);
   const [saving,         setSaving]         = useState(false);
-  const [marketingOptIn, setMarketingOptIn] = useState(true);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
 
   // ── Inline edit state (injuries & weaknesses) ─────────────────────────────
   const [liveDetails,    setLiveDetails]    = useState<InjuryDetail[]>([]);
@@ -159,7 +159,7 @@ export default function SettingsScreen() {
       const user = await getStoredUser();
       if (user) {
         setAuthUser(user);
-        setMarketingOptIn(user.marketingOptIn ?? true);
+        setMarketingOptIn(user.marketingOptIn ?? false);
       }
       let p = await getProfile();
       try {
