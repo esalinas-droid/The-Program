@@ -55,6 +55,7 @@ def _new_user_doc(
     name: str,
     provider: str,
     password_hash: Optional[str] = None,
+    marketing_opt_in: bool = False,
 ) -> dict:
     now = datetime.now(timezone.utc).isoformat()
     return {
@@ -70,7 +71,9 @@ def _new_user_doc(
         "experience":          None,
         "pushNotificationToken": None,
         "emailVerified":       provider != "email",  # Social = auto-verified
-        "marketingOptIn":      True,
+        # Consent-based: off unless the user ticked the sign-up checkbox or
+        # turned it on later in Settings.
+        "marketingOptIn":      marketing_opt_in,
         "subscriptionTier":    "free",
         "role":                "athlete",  # read with .get("role", "athlete") — older docs lack it
     }
@@ -254,6 +257,7 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str
     name: str = ""
+    marketingOptIn: bool = False  # unchecked consent box at sign-up
 
 
 class LoginRequest(BaseModel):
@@ -285,7 +289,7 @@ def _user_response(user: dict, token: str) -> dict:
             "authProvider":       user["authProvider"],
             "onboardingComplete": user.get("onboardingComplete", False),
             "emailVerified":      user.get("emailVerified", False),
-            "marketingOptIn":     user.get("marketingOptIn", True),
+            "marketingOptIn":     user.get("marketingOptIn", False),
             "subscriptionTier":   user.get("subscriptionTier", "free"),
             "role":               user.get("role", "athlete"),
         },
@@ -308,7 +312,7 @@ async def register(body: RegisterRequest):
 
     pw_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
     name    = body.name.strip() or email.split("@")[0]
-    user    = _new_user_doc(email, name, "email", pw_hash)
+    user    = _new_user_doc(email, name, "email", pw_hash, marketing_opt_in=body.marketingOptIn)
 
     await db.users.insert_one(user)
     await db.users.create_index("email", unique=True, background=True)
@@ -533,7 +537,7 @@ async def get_me(authorization: Optional[str] = Header(None)):
         "authProvider":       user["authProvider"],
         "onboardingComplete": user.get("onboardingComplete", False),
         "emailVerified":      user.get("emailVerified", False),
-        "marketingOptIn":     user.get("marketingOptIn", True),
+        "marketingOptIn":     user.get("marketingOptIn", False),
         "subscriptionTier":   user.get("subscriptionTier", "free"),
         "role":               user.get("role", "athlete"),
     }

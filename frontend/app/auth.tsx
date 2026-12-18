@@ -133,6 +133,9 @@ export default function AuthScreen() {
   const [appleLoading, setAppleLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError]     = useState<string | null>(null);
+  // Marketing consent: starts unchecked; new users get marketing emails only
+  // if they tick this box (Settings can change it later).
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
   const slideAnim = useRef(new Animated.Value(0)).current;
 
   // ── C.2 — Google Sign-In ──────────────────────────────────────────────────
@@ -286,7 +289,7 @@ export default function AuthScreen() {
     try {
       const endpoint = mode === 'register' ? '/register' : '/login';
       const body = mode === 'register'
-        ? { email: emailTrimmed, password, name: name.trim() }
+        ? { email: emailTrimmed, password, name: name.trim(), marketingOptIn }
         : { email: emailTrimmed, password };
       const result = await authFetch(endpoint, body);
       await handleAuthSuccess(result);
@@ -479,6 +482,25 @@ export default function AuthScreen() {
             )}
           </View>
 
+          {mode === 'register' && (
+            <TouchableOpacity
+              style={s.consentRow}
+              onPress={() => setMarketingOptIn(v => !v)}
+              activeOpacity={0.7}
+              hitSlop={8}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: marketingOptIn }}
+              accessibilityLabel="Email me training tips, updates and offers"
+            >
+              <MaterialCommunityIcons
+                name={marketingOptIn ? 'checkbox-marked' : 'checkbox-blank-outline'}
+                size={22}
+                color={marketingOptIn ? GOLD : MUTED}
+              />
+              <Text style={s.consentText}>Email me training tips, updates and offers</Text>
+            </TouchableOpacity>
+          )}
+
           <TouchableOpacity
             style={[s.submitBtn, loading && s.submitBtnDisabled]}
             onPress={handleSubmit}
@@ -588,6 +610,8 @@ const s = StyleSheet.create({
   passwordRow:   { position: 'relative' },
   passwordInput: { paddingRight: 48 },
   eyeBtn:        { position: 'absolute', right: 12, top: 0, bottom: 0, justifyContent: 'center' },
+  consentRow:    { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 2 },
+  consentText:   { flex: 1, fontSize: 13, color: MUTED, lineHeight: 18 },
   submitBtn:     { backgroundColor: GOLD, borderRadius: 12, paddingVertical: 15, alignItems: 'center', marginTop: 4 },
   submitBtnDisabled: { opacity: 0.7 },
   submitBtnText: { fontSize: 16, fontWeight: '800' as any, color: '#0A0A0C' },
