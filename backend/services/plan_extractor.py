@@ -41,6 +41,20 @@ _DAY_MAPS: dict[int, list[int]] = {
     6: [1, 2, 3, 4, 5, 6],
 }
 
+_WEEKDAY_1TO7: dict[str, int] = {
+    "monday": 1, "tuesday": 2, "wednesday": 3, "thursday": 4,
+    "friday": 5, "saturday": 6, "sunday": 7,
+}
+
+
+def _weekday_from_text(text) -> Optional[int]:
+    """Day of week 1=Mon…7=Sun named in free text, or None."""
+    low = str(text or "").lower()
+    for name, num in _WEEKDAY_1TO7.items():
+        if name in low:
+            return num
+    return None
+
 # ── Session type inference ────────────────────────────────────────────────────
 _SESSION_TYPE_KEYWORDS: list[tuple[list[str], str]] = [
     (["heavy lower", "squat", "lower body", "lower", "deadlift"], "Heavy Lower"),
@@ -111,6 +125,16 @@ RULES:
    If you detect any of these, follow rule #4's empty-result path. Do NOT extrapolate weekly
    rotation from a single day. Do NOT assume the user wants you to design a program for them
    based on the exercises shown.
+8. COUNTING WEEKS: many spreadsheets dedicate one sheet (or one section) to each week. There,
+   totalWeeks = the highest week number across those sheets, counted carefully:
+     - A sheet named with a bare number (e.g. a sheet called "10") is that week number.
+     - A first program sheet without a number (e.g. "Program") is week 1 when the following
+       sheets are "Week 2", "Week 3", …
+     - A label like "Week 9 Deload" is still week 9 (and a deload week).
+   Never drop the final week because its sheet is named differently from the others.
+9. SESSION DAY NAMES: when the document names the weekday a session belongs to (e.g. a column
+   headed Monday "Hinge" or Saturday Strong Non-Traditional), KEEP that weekday word at the
+   start of the sessionTemplate name. It is used to schedule the session on the right day.
 
 OUTPUT SCHEMA (return ONLY this JSON, nothing else):
 {
@@ -277,19 +301,28 @@ def _parse_llm_json(raw: str) -> dict:
     if not raw:
         raise ValueError("Empty LLM response")
 
-    # 1. Try direct parse
-    try:
-        return json.loads(raw.strip())
-    except json.JSONDecodeError:
-        pass
+    # 1. Try direct parse. strict=False accepts literal control characters
+    #    (raw newlines/tabs) inside string values, which LLMs emit now and then.
+    for strict in (True, False):
+        try:
+            return json.loads(raw.strip(), strict=strict)
+        except json.JSONDecodeError:
+            pass
 
     # 2. Try extracting largest JSON block with regex
     # Match outermost {...} block (handles markdown code fences too)
     raw_clean = re.sub(r"```(?:json)?", "", raw).strip()
     match = re.search(r"\{.*\}", raw_clean, re.DOTALL)
     if match:
+        candidate = match.group()
         try:
-            return json.loads(match.group())
+            return json.loads(candidate, strict=False)
+        except json.JSONDecodeError:
+            pass
+        # 3. Repair trailing commas before } or ] — the other common LLM slip.
+        repaired = re.sub(r",\s*([}\]])", r"\1", candidate)
+        try:
+            return json.loads(repaired, strict=False)
         except json.JSONDecodeError:
             pass
 
@@ -345,7 +378,18 @@ def build_annual_plan(
         rotation = _DEFAULT_ROTATIONS.get(training_days, ["A", "B", "A", "B"])
 
     # ── Day number map ────────────────────────────────────────────────────────
-    day_numbers = _DAY_MAPS.get(training_days, _DAY_MAPS[4])
+    # When every rotation slot's template names a real weekday ("Monday Hinge",
+    # "Saturday Strong Non-Traditional"), schedule each session on that weekday.
+    # The generic slot map would silently reshuffle a Mon/Wed/Fri/Sat/Sun
+    # program onto Mon/Tue/Wed/Fri/Sat.
+    _named_days = [
+        _weekday_from_text(templates.get(tid, {}).get("name", ""))
+        for tid in rotation
+    ]
+    if all(d is not None for d in _named_days) and len(set(_named_days)) == len(_named_days):
+        day_numbers = _named_days
+    else:
+        day_numbers = _DAY_MAPS.get(training_days, _DAY_MAPS[4])
 
     # ── Build phases / blocks / weeks / sessions ─────────────────────────────
     phases_data = extracted.get("phases") or []

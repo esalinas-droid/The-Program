@@ -1946,14 +1946,24 @@ async def get_today_session_mongo(client_date: str = None, userId: str = Depends
                 if week.weekNumber != current_week_num:
                     continue
                 _found = True
-                # 0th: preferred-day position (keeps Today and Schedule on the
-                # same session). Falls through when today isn't a training day
-                # or the positional session isn't planned/in-progress.
-                if _pref_idx is not None:
-                    _by_day = sorted(week.sessions or [], key=lambda s: s.dayNumber or 1)
-                    if _pref_idx < len(_by_day):
+                # 0th: keep Today and Schedule on the same session. A week with
+                # one session per preferred day (generated plans) maps by
+                # position: Nth training day → Nth session. A week whose session
+                # count differs from the preferred days (imported programs with
+                # their own weekday structure) keeps its own days: serve the
+                # session whose named/numbered weekday is today. Falls through
+                # when nothing matches or the match isn't planned/in-progress.
+                _by_day = sorted(week.sessions or [], key=lambda s: s.dayNumber or 1)
+                if len(_by_day) == len(_sorted_pref):
+                    if _pref_idx is not None and _pref_idx < len(_by_day):
                         _cand = _by_day[_pref_idx]
                         if _cand.status in [_SessionStatus.PLANNED, _SessionStatus.IN_PROGRESS]:
+                            return _apply_boxing_filter({"phase": phase.phaseName, "block": block.blockName,
+                                    "week": f"Week {week.weekNumber}", "currentWeek": current_week_num,
+                                    "session": _cand.model_dump()})
+                else:
+                    for _cand in _by_day:
+                        if _session_weekday(_cand) == today_day and _cand.status in [_SessionStatus.PLANNED, _SessionStatus.IN_PROGRESS]:
                             return _apply_boxing_filter({"phase": phase.phaseName, "block": block.blockName,
                                     "week": f"Week {week.weekNumber}", "currentWeek": current_week_num,
                                     "session": _cand.model_dump()})
@@ -2126,6 +2136,21 @@ _DAY_TO_OFFSET = {
     'friday': 4, 'saturday': 5, 'sunday': 6,
 }
 
+
+def _session_weekday(session) -> int | None:
+    """Day of week 1=Mon…7=Sun a session belongs to, or None.
+
+    Imported plans carry the document's real weekday in the session objective
+    ("Saturday Strong Non-Traditional") while their stored dayNumber may be a
+    generic slot (Mon/Tue/Wed/Fri/Sat), so a named weekday wins; a dayNumber
+    already in 1..7 is the fallback."""
+    low = str(getattr(session, 'objective', '') or '').lower()
+    for name, off in _DAY_TO_OFFSET.items():
+        if name in low:
+            return off + 1
+    dn = getattr(session, 'dayNumber', None)
+    return dn if isinstance(dn, int) and 1 <= dn <= 7 else None
+
 def _generate_calendar_events(
     plan,
     preferred_days: list,
@@ -2174,11 +2199,21 @@ def _generate_calendar_events(
                 week_monday = week_monday - _td(days=week_monday.weekday())
 
                 sorted_sessions = sorted(week.sessions or [], key=lambda s: s.dayNumber or 1)
+                # A week with one session per preferred day (generated plans)
+                # maps by position onto those days. A week with a different
+                # session count (imported programs with their own weekday
+                # structure) keeps its own days — position-mapping would shift
+                # every session and silently drop the extras.
+                _use_own_days = len(sorted_sessions) != len(sorted_pref)
                 for idx, session in enumerate(sorted_sessions):
-                    if idx >= len(sorted_pref):
-                        break
-                    day_name = sorted_pref[idx]
-                    actual_date = week_monday + _td(days=_DAY_TO_OFFSET[day_name])
+                    if _use_own_days:
+                        _wd = _session_weekday(session) or min(idx + 1, 7)
+                        actual_date = week_monday + _td(days=_wd - 1)
+                    else:
+                        if idx >= len(sorted_pref):
+                            break
+                        day_name = sorted_pref[idx]
+                        actual_date = week_monday + _td(days=_DAY_TO_OFFSET[day_name])
                     date_str = actual_date.strftime("%Y-%m-%d")
                     display_date = override_map.get(date_str, date_str)
                     # A plan built mid-week starts mid-week: never emit sessions

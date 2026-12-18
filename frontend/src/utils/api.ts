@@ -944,6 +944,7 @@ export interface ActivatePlanBody {
   planName?:    string;
   proposedPlan: Record<string, any>;
   startWeek?:   number;   // 1-based; omit to start from Week 1
+  clientDate?:  string;   // athlete's local YYYY-MM-DD; anchors week boundaries
 }
 
 // ── Programs Library API ──────────────────────────────────────────────────────

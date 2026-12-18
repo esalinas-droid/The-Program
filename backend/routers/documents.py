@@ -711,6 +711,7 @@ class ActivatePlanBody(BaseModel):
     planName:     Optional[str] = None   # user-edited name (may differ from LLM name)
     proposedPlan: dict = Field(default_factory=dict)
     startWeek:    Optional[int] = None   # 1-based; server defaults to 1 if omitted/invalid
+    clientDate:   Optional[str] = None   # athlete's local YYYY-MM-DD; anchors week boundaries
 
 
 @documents_router.post("/documents/{doc_id}/activate-extracted-plan")
@@ -767,9 +768,30 @@ async def activate_extracted_plan(
     # startDate = Monday_of_current_week - (startWeek - 1) * 7 days.
     # This ensures week N of the plan always runs Mon–Sun in the calendar view.
     from datetime import timedelta as _td
-    start_week   = max(1, min(body.startWeek or 1, plan.totalWeeks))
-    today_dow    = now.weekday()                            # 0=Mon … 6=Sun
-    this_monday  = now - _td(days=today_dow)               # Monday of current week
+    start_week = max(1, body.startWeek or 1)
+    if start_week > plan.totalWeeks:
+        # Never silently shift the athlete onto a different week than the one
+        # they picked: say what happened so the mismatch can be fixed.
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"You picked week {start_week}, but this extracted plan only has "
+                f"{plan.totalWeeks} weeks. The document may not have been read "
+                f"completely — try building the plan again, or pick a week within the plan."
+            ),
+        )
+    # Anchor week boundaries to the athlete's local calendar when the app sends
+    # its date: during US evenings the server's UTC date is already tomorrow,
+    # and a Sunday-evening activation would otherwise anchor to the next UTC
+    # Monday and read as "week N-1" until the athlete's own Monday.
+    _ref = now
+    if body.clientDate:
+        try:
+            _ref = datetime.strptime(body.clientDate[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            _ref = now
+    today_dow    = _ref.weekday()                           # 0=Mon … 6=Sun
+    this_monday  = _ref - _td(days=today_dow)              # Monday of current week
     plan_start   = this_monday - _td(weeks=start_week - 1) # Monday of start_week
     plan_dict_start = plan_start.strftime("%Y-%m-%d")
 

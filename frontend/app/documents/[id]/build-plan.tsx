@@ -32,6 +32,7 @@ import {
   ExtractionConfidence,
 } from '../../../src/utils/api';
 import { getProfile, saveProfile, invalidateTodayScreen } from '../../../src/utils/storage';
+import { getLocalDateString } from '../../../src/utils/dateHelpers';
 import { setParsedSession } from '../../../src/utils/parsedSessionStore';
 import { StartFromPicker } from '../../../src/components/StartFromPicker';
 
@@ -212,6 +213,7 @@ export default function BuildPlanScreen() {
         planName:    planName,
         proposedPlan: response.proposedPlan,
         startWeek:   selectedWeek,
+        clientDate:  getLocalDateString(),
       });
       if (result.success) {
         // Refresh AsyncStorage with the server-side profile so Today and Home
@@ -255,7 +257,7 @@ export default function BuildPlanScreen() {
             Reading your program<PulsingDots />
           </Text>
           <Text style={s.loadingSub}>
-            GPT-4o is analysing your document and mapping it to a training structure.
+            AI is analysing your document and mapping it to a training structure.
             This typically takes 20–60 seconds.
           </Text>
           <Text style={s.elapsedText}>{elapsed}s</Text>
