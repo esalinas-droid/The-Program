@@ -1915,6 +1915,23 @@ async def get_today_session_mongo(client_date: str = None, userId: str = Depends
         # Today's session was moved away and nothing moved here → rest day
         raise HTTPException(status_code=404, detail="Session moved to another day. Today is a rest day.")
 
+    # ── Preferred-day position: the mapping the Schedule page uses ────────────
+    # _generate_calendar_events lays each week's sessions IN ORDER onto the
+    # athlete's preferred training days, so the Schedule can put session 3 on
+    # Friday while this endpoint's dayNumber math (fixed Mon/Tue/Thu/Fri slots)
+    # serves session 4 — two pages, two different workouts for the same day.
+    # Resolve today the same way the calendar does: if today is the athlete's
+    # Nth training day, serve the week's Nth session. Default preferred days
+    # match the fixed slots exactly, so athletes without preferences keep the
+    # old behavior to the session.
+    _pref_raw = [str(d).lower() for d in ((profile.get("preferredDays") or []) if profile else [])]
+    _sorted_pref = sorted(
+        [d for d in _pref_raw if d in _DAY_TO_OFFSET],
+        key=lambda d: _DAY_TO_OFFSET[d],
+    ) or ['monday', 'tuesday', 'thursday', 'friday']
+    _today_name = (_client_now or datetime.now()).strftime("%A").lower()
+    _pref_idx = _sorted_pref.index(_today_name) if _today_name in _sorted_pref else None
+
     # ── Primary: week-number–driven lookup (status-independent) ─────────────
     # This path correctly handles extracted plans (whose phases/blocks default
     # to PhaseStatus.UPCOMING) by finding the exact current week directly.
@@ -1929,6 +1946,17 @@ async def get_today_session_mongo(client_date: str = None, userId: str = Depends
                 if week.weekNumber != current_week_num:
                     continue
                 _found = True
+                # 0th: preferred-day position (keeps Today and Schedule on the
+                # same session). Falls through when today isn't a training day
+                # or the positional session isn't planned/in-progress.
+                if _pref_idx is not None:
+                    _by_day = sorted(week.sessions or [], key=lambda s: s.dayNumber or 1)
+                    if _pref_idx < len(_by_day):
+                        _cand = _by_day[_pref_idx]
+                        if _cand.status in [_SessionStatus.PLANNED, _SessionStatus.IN_PROGRESS]:
+                            return _apply_boxing_filter({"phase": phase.phaseName, "block": block.blockName,
+                                    "week": f"Week {week.weekNumber}", "currentWeek": current_week_num,
+                                    "session": _cand.model_dump()})
                 # 1st: exact dayNumber match
                 for session in week.sessions:
                     if session.dayNumber == today_day and session.status in [_SessionStatus.PLANNED, _SessionStatus.IN_PROGRESS]:
