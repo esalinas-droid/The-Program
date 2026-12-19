@@ -329,12 +329,259 @@ def _parse_llm_json(raw: str) -> dict:
     raise ValueError(f"Could not parse JSON from LLM response. First 500 chars: {raw[:500]}")
 
 
+# ── Week-by-week extraction (sheet-per-week spreadsheets) ─────────────────────
+# Coach spreadsheets commonly dedicate one sheet to each week, with that week's
+# actual loads written out. The single whole-document pass above can only return
+# one set of sessionTemplates, so every week came out identical. The code below
+# splits the parsed text back into its sheets, maps sheets to week numbers
+# deterministically (no LLM), and runs one small extraction per week so each
+# week keeps its own numbers. Any failure falls back to the template week.
+
+_SHEET_MARKER_RE = re.compile(r"^--- Sheet: (.*?) ---\s*$", re.MULTILINE)
+_WEEK_NUM_RE     = re.compile(r"week\s*#?\s*(\d{1,2})", re.IGNORECASE)
+_BARE_NUM_RE     = re.compile(r"^\s*(\d{1,2})\s*$")
+_DELOAD_NAME_RE  = re.compile(r"deload", re.IGNORECASE)
+
+_MIN_SECTION_CHARS      = 200     # sheets shorter than this are labels/empties
+_MAX_WEEK_SECTIONS      = 16      # cap on per-week LLM calls per document
+_MIN_WEEKS_FOR_DETAIL   = 3       # fewer sheet-weeks than this → single-pass only
+_WEEK_SECTION_MAX_CHARS = 12_000  # per-week input cap
+_WEEK_DETAIL_MAX_TOKENS = 8_000
+
+
+def _week_number_from_sheet_name(name: str) -> Optional[int]:
+    """Week number a sheet name declares ('Week 3', 'Week 9 Deload', '10'), or None."""
+    m = _BARE_NUM_RE.match(name or "")
+    if m:
+        return int(m.group(1))
+    m = _WEEK_NUM_RE.search(name or "")
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _split_week_sections(parsed_text: str) -> dict[int, str]:
+    """
+    Split document_parser's '--- Sheet: X ---' output into week-numbered bodies.
+
+    Returns {} (meaning: keep single-pass behaviour) unless at least
+    _MIN_WEEKS_FOR_DETAIL distinct week numbers are found. Library sheets
+    ('Master'), empty sheets ('INTRO') and reference tabs carry no week number
+    or no content, so they drop out naturally. If week 1 is missing and the
+    sheet immediately before the 'Week 2' sheet is unnumbered but substantial
+    (e.g. a first sheet just called 'Program'), it is treated as week 1.
+    """
+    text = parsed_text or ""
+    markers = list(_SHEET_MARKER_RE.finditer(text))
+    if not markers:
+        return {}
+
+    sections: list[tuple[str, str]] = []  # (sheet name, body) in document order
+    for i, m in enumerate(markers):
+        body_end = markers[i + 1].start() if i + 1 < len(markers) else len(text)
+        sections.append((m.group(1).strip(), text[m.end():body_end].strip()))
+
+    weeks: dict[int, str] = {}
+    numbered: list[tuple[int, int]] = []  # (section index, week number)
+    for idx, (name, body) in enumerate(sections):
+        wn = _week_number_from_sheet_name(name)
+        if wn is None or not (1 <= wn <= 52) or len(body) < _MIN_SECTION_CHARS:
+            continue
+        numbered.append((idx, wn))
+        if wn not in weeks:  # first sheet wins on duplicate week numbers
+            weeks[wn] = body
+
+    if weeks and 1 not in weeks and min(weeks) == 2:
+        prev = min(i for i, _ in numbered) - 1
+        if prev >= 0:
+            prev_name, prev_body = sections[prev]
+            if (_week_number_from_sheet_name(prev_name) is None
+                    and len(prev_body) >= _MIN_SECTION_CHARS):
+                weeks[1] = prev_body
+
+    if len(weeks) < _MIN_WEEKS_FOR_DETAIL:
+        return {}
+    return weeks
+
+
+def _deload_weeks_from_sheet_names(parsed_text: str) -> set[int]:
+    """Week numbers whose sheet name itself says deload ('Week 9 Deload')."""
+    out: set[int] = set()
+    for m in _SHEET_MARKER_RE.finditer(parsed_text or ""):
+        name = m.group(1)
+        if _DELOAD_NAME_RE.search(name):
+            wn = _week_number_from_sheet_name(name)
+            if wn:
+                out.add(wn)
+    return out
+
+
+WEEK_DETAIL_SYSTEM_PROMPT = """You are an expert strength coach reading ONE week of a training program.
+
+You get the raw spreadsheet text of a single week. The sheet may lay several training days out side by side in columns, so one text row can mix cells from different days — group each exercise under the correct day by following its column.
+
+Output ONLY a valid JSON object (no markdown fences, no commentary):
+{
+  "weekNumber": <int>,
+  "sessions": [
+    {
+      "name": "<session title — when the sheet names a weekday (Monday, Wednesday, ...), KEEP that weekday word at the start>",
+      "exercises": [
+        {
+          "name": "<exercise name exactly as written>",
+          "category": "<warmup|main|supplemental|accessory|prehab|cooldown>",
+          "sets": <int>,
+          "reps": "<e.g. 5 or 8-10 or AMRAP>",
+          "intensity": "<THIS week's load exactly as written, e.g. 72%, RPE 8, 315, bodyweight — empty string if none given>",
+          "notes": "<short optional note or empty string>"
+        }
+      ]
+    }
+  ]
+}
+
+RULES:
+1. One session per training day that has content, in the order the days appear. Skip a day with nothing prescribed.
+2. Copy THIS week's sets, reps, percentages, RPEs and weights EXACTLY as written. Never invent, average, or carry numbers over from another week.
+3. A 1RM percentage chart, legend or reference table is not a session — ignore it.
+4. A day holding only warm-ups is still a session: include it with its warm-up exercises.
+5. Keep every distinct exercise row as its own exercise entry, in order.
+6. Return ONLY the JSON object."""
+
+
+async def _extract_one_week(week_num: int, section_text: str) -> tuple[int, Optional[dict], int, int]:
+    """One per-week LLM call. Returns (week, detail-or-None, input_chars, output_chars).
+    Never raises — a failed week just falls back to the template week."""
+    from services.claude_client import claude_complete
+
+    body = section_text[:_WEEK_SECTION_MAX_CHARS]
+    user_prompt = (
+        f"This is week {week_num} of the program. Raw sheet text:\n\n"
+        f"---\n{body}\n---\n\nReturn ONLY the JSON object."
+    )
+    input_chars = len(WEEK_DETAIL_SYSTEM_PROMPT) + len(user_prompt)
+    try:
+        raw = await claude_complete(
+            system=WEEK_DETAIL_SYSTEM_PROMPT,
+            user_text=user_prompt,
+            max_tokens=_WEEK_DETAIL_MAX_TOKENS,
+            fail_on_truncation=True,
+        )
+        detail = _parse_llm_json(raw)
+        sessions = detail.get("sessions") or []
+        usable = any(
+            (s.get("exercises") or []) for s in sessions if isinstance(s, dict)
+        )
+        if not usable:
+            return week_num, None, input_chars, len(raw or "")
+        detail["weekNumber"] = week_num
+        return week_num, detail, input_chars, len(raw or "")
+    except Exception as exc:
+        logger.warning(
+            "[WEEK DETAIL] week %s extraction failed — using template week: %s",
+            week_num, exc,
+        )
+        return week_num, None, input_chars, 0
+
+
+async def extract_week_details(week_sections: dict[int, str]) -> dict:
+    """
+    Run per-week extraction for every section concurrently.
+
+    Returns {"details": {week: detail}, "attempted": int,
+             "input_chars": int, "output_chars": int}.
+    Never raises: a week that fails or returns nothing usable is simply
+    absent from details, and build_annual_plan uses the template for it.
+    """
+    import asyncio
+
+    items = sorted(week_sections.items())[:_MAX_WEEK_SECTIONS]
+    results = await asyncio.gather(*(_extract_one_week(w, t) for w, t in items))
+    return {
+        "details":      {w: d for (w, d, _i, _o) in results if d},
+        "attempted":    len(items),
+        "input_chars":  sum(i for (_w, _d, i, _o) in results),
+        "output_chars": sum(o for (_w, _d, _i, o) in results),
+    }
+
+
+async def extract_plan_with_week_details(
+    parsed_text: str,
+    profile: dict,
+    prs: list[dict],
+) -> tuple[dict, dict]:
+    """
+    Orchestrator for build-plan: Stage A (whole-document pass, as before) plus,
+    when the document is a sheet-per-week spreadsheet, Stage B (one small call
+    per week) — both run concurrently, so total latency stays roughly the
+    single-pass latency.
+
+    Returns (extraction_meta, week_details). week_details is {} when the
+    document has no per-week sheets, when Stage A says the document is not a
+    multi-week program, or when every per-week call failed. Stage-B problems
+    never fail the import.
+    """
+    import asyncio
+
+    week_sections = _split_week_sections(parsed_text)
+    if not week_sections:
+        meta = await extract_plan_from_text(parsed_text, profile, prs)
+        return meta, {}
+
+    t_start = time.time()
+    meta, week_meta = await asyncio.gather(
+        extract_plan_from_text(parsed_text, profile, prs),
+        extract_week_details(week_sections),
+    )
+    details   = week_meta["details"]
+    attempted = week_meta["attempted"]
+    extracted = meta["extracted"]
+
+    meta["input_chars"]     += week_meta["input_chars"]
+    meta["output_chars"]    += week_meta["output_chars"]
+    meta["latency_seconds"]  = round(time.time() - t_start, 2)
+    meta["approx_cost_usd"]  = round(
+        meta.get("approx_cost_usd", 0)
+        + _approx_cost(week_meta["input_chars"], week_meta["output_chars"]), 5,
+    )
+    meta["weeks_detailed"]  = len(details)
+    meta["weeks_attempted"] = attempted
+
+    if extracted.get("confidence", {}).get("couldn_extract_sessions"):
+        return meta, {}
+
+    if details:
+        # The splitter counted the week sheets deterministically — trust it
+        # over the single pass's count when they disagree (never shrink).
+        max_week = max(details)
+        try:
+            declared = int(extracted.get("totalWeeks") or 0)
+        except (TypeError, ValueError):
+            declared = 0
+        if declared < max_week:
+            extracted["totalWeeks"] = max_week
+
+        # A sheet named '... Deload' marks that week a deload even when the
+        # single pass missed it.
+        named_deloads = _deload_weeks_from_sheet_names(parsed_text)
+        if named_deloads:
+            current = {int(w) for w in (extracted.get("deloadWeeks") or []) if w}
+            extracted["deloadWeeks"] = sorted(current | named_deloads)
+
+        conf = extracted.setdefault("confidence", {})
+        note = f" Week-specific loads were read for {len(details)} of {attempted} weeks."
+        conf["summary"] = (conf.get("summary") or "").rstrip() + note
+
+    return meta, details
+
+
 # ── Week generation from extracted plan ──────────────────────────────────────
 def build_annual_plan(
     extracted: dict,
     user_id: str,
     doc_id: str,
     override_name: Optional[str] = None,
+    week_details: Optional[dict] = None,
 ) -> dict:
     """
     Convert the LLM-extracted plan dict into a full AnnualPlan (as a plain dict
@@ -348,6 +595,10 @@ def build_annual_plan(
         user_id:        The owning user ID.
         doc_id:         The source document ID (stored as sourceDocumentId).
         override_name:  If set, use this as the plan's display name.
+        week_details:   Optional {week_number: detail} from extract_week_details.
+                        A week with a usable detail is built from that week's own
+                        sessions (its real loads); other weeks use the template
+                        rotation as before.
     """
     from models.schemas import (
         AnnualPlan, Phase, Block, Week, Session, SessionExercise,
@@ -368,9 +619,71 @@ def build_annual_plan(
         tid = str(tmpl.get("templateId", "A")).strip()
         templates[tid] = tmpl
 
+    # ── Week-specific details (sheet-per-week documents) ─────────────────────
+    # {week_number: detail} from extract_week_details; keys normalised to int.
+    wk_details: dict[int, dict] = {}
+    for k, v in (week_details or {}).items():
+        try:
+            wk_details[int(k)] = v or {}
+        except (TypeError, ValueError):
+            continue
+
     has_sessions = bool(templates and any(
         t.get("exercises") for t in templates.values()
-    ))
+    )) or bool(wk_details)
+
+    # ── Shared exercise builder (template weeks and detailed weeks) ──────────
+    def _exercises_from_list(ex_list, is_deload: bool, reduce_for_deload: bool = True) -> list:
+        exercises: list = []
+        for ex_idx, ex_data in enumerate(ex_list or []):
+            if not isinstance(ex_data, dict):
+                continue
+            try:
+                sets_count = max(1, int(ex_data.get("sets") or 3))
+            except (TypeError, ValueError):
+                sets_count = 3
+            if is_deload and reduce_for_deload:
+                sets_count = max(1, sets_count - 1)
+
+            reps_str  = str(ex_data.get("reps", "8") or "8").strip() or "8"
+            intensity = str(ex_data.get("intensity", "") or "").strip()
+
+            # Build prescription string
+            if intensity:
+                prescription = f"{sets_count}x{reps_str} @ {intensity}"
+            else:
+                prescription = f"{sets_count}x{reps_str}"
+
+            # Build TargetSets
+            target_sets = []
+            for s_num in range(1, sets_count + 1):
+                target_sets.append(TargetSet(
+                    setNumber=s_num,
+                    targetReps=reps_str,
+                    setType="work",
+                    targetRPE=float(
+                        re.search(r"rpe\s*(\d+\.?\d*)", intensity.lower()).group(1)
+                        if re.search(r"rpe\s*(\d+\.?\d*)", intensity.lower()) else 7
+                    ) if intensity else None,
+                ))
+
+            cat_raw = str(ex_data.get("category", "accessory")).lower()
+            cat = "main" if cat_raw == "main" else \
+                  "supplemental" if cat_raw == "supplemental" else \
+                  "prehab" if cat_raw == "prehab" else \
+                  "warmup" if cat_raw == "warmup" else \
+                  "cooldown" if cat_raw == "cooldown" else "accessory"
+
+            exercises.append(SessionExercise(
+                sessionExerciseId = _id(),
+                name              = str(ex_data.get("name", "Exercise")),
+                category          = cat,
+                prescription      = prescription,
+                targetSets        = target_sets,
+                order             = ex_idx,
+                notes             = str(ex_data.get("notes", "") or ""),
+            ))
+        return exercises
 
     # ── Weekly rotation ───────────────────────────────────────────────────────
     rotation = [str(r).strip() for r in (extracted.get("weeklyRotation") or [])]
@@ -416,67 +729,53 @@ def build_annual_plan(
             week_id   = _id()
             sessions: list = []
 
-            for day_idx, day_num in enumerate(day_numbers):
-                tid      = rotation[day_idx % len(rotation)]
-                template = templates.get(tid, {})
-                sess_id  = _id()
-                exercises: list = []
+            detail = wk_details.get(week_num) or {}
+            detail_sessions = [
+                s for s in (detail.get("sessions") or [])
+                if isinstance(s, dict) and (s.get("exercises") or [])
+            ]
 
-                for ex_idx, ex_data in enumerate(template.get("exercises") or []):
-                    sets_count = max(1, int(ex_data.get("sets", 3)))
-                    if is_deload:
-                        sets_count = max(1, sets_count - 1)
+            if detail_sessions:
+                # This week's sheet was read individually: build its sessions
+                # from its own exercises and loads, not the template week.
+                d_named = [_weekday_from_text(s.get("name", "")) for s in detail_sessions]
+                if all(d is not None for d in d_named) and len(set(d_named)) == len(d_named):
+                    d_day_numbers = d_named
+                else:
+                    d_day_numbers = _DAY_MAPS.get(len(detail_sessions)) or []
 
-                    reps_str   = str(ex_data.get("reps", "8")).strip() or "8"
-                    intensity  = str(ex_data.get("intensity", "")).strip()
-
-                    # Build prescription string
-                    if intensity:
-                        prescription = f"{sets_count}x{reps_str} @ {intensity}"
-                    else:
-                        prescription = f"{sets_count}x{reps_str}"
-
-                    # Build TargetSets
-                    target_sets = []
-                    for s_num in range(1, sets_count + 1):
-                        target_sets.append(TargetSet(
-                            setNumber=s_num,
-                            targetReps=reps_str,
-                            setType="work",
-                            targetRPE=float(
-                                re.search(r"rpe\s*(\d+\.?\d*)", intensity.lower()).group(1)
-                                if re.search(r"rpe\s*(\d+\.?\d*)", intensity.lower()) else 7
-                            ) if intensity else None,
-                        ))
-
-                    cat_raw = str(ex_data.get("category", "accessory")).lower()
-                    cat = "main" if cat_raw == "main" else \
-                          "supplemental" if cat_raw == "supplemental" else \
-                          "prehab" if cat_raw == "prehab" else \
-                          "warmup" if cat_raw == "warmup" else \
-                          "cooldown" if cat_raw == "cooldown" else "accessory"
-
-                    exercises.append(SessionExercise(
-                        sessionExerciseId = _id(),
-                        name              = str(ex_data.get("name", "Exercise")),
-                        category          = cat,
-                        prescription      = prescription,
-                        targetSets        = target_sets,
-                        order             = ex_idx,
-                        notes             = str(ex_data.get("notes", "")),
+                for s_idx, s_data in enumerate(detail_sessions):
+                    s_name = str(s_data.get("name", "") or f"Session {s_idx + 1}")
+                    sessions.append(Session(
+                        sessionId   = _id(),
+                        blockId     = "",   # set below after block created
+                        weekNumber  = week_num,
+                        dayNumber   = d_day_numbers[s_idx] if s_idx < len(d_day_numbers) else min(s_idx + 1, 7),
+                        sessionType = _infer_session_type(s_name),
+                        objective   = s_name,
+                        coachNote   = "",
+                        # The sheet's own numbers already reflect any deload —
+                        # don't also cut a set.
+                        exercises   = _exercises_from_list(
+                            s_data.get("exercises"), is_deload, reduce_for_deload=False,
+                        ),
+                        status      = SessionStatus.PLANNED,
                     ))
-
-                sessions.append(Session(
-                    sessionId   = sess_id,
-                    blockId     = "",   # set below after block created
-                    weekNumber  = week_num,
-                    dayNumber   = day_num,
-                    sessionType = _infer_session_type(template.get("name", "Full Body")),
-                    objective   = template.get("name", ""),
-                    coachNote   = f"Session {tid}" if tid else "",
-                    exercises   = exercises,
-                    status      = SessionStatus.PLANNED,
-                ))
+            else:
+                for day_idx, day_num in enumerate(day_numbers):
+                    tid      = rotation[day_idx % len(rotation)]
+                    template = templates.get(tid, {})
+                    sessions.append(Session(
+                        sessionId   = _id(),
+                        blockId     = "",   # set below after block created
+                        weekNumber  = week_num,
+                        dayNumber   = day_num,
+                        sessionType = _infer_session_type(template.get("name", "Full Body")),
+                        objective   = template.get("name", ""),
+                        coachNote   = f"Session {tid}" if tid else "",
+                        exercises   = _exercises_from_list(template.get("exercises"), is_deload),
+                        status      = SessionStatus.PLANNED,
+                    ))
 
             weeks.append(Week(
                 weekId     = week_id,

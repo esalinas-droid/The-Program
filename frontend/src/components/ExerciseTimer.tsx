@@ -35,6 +35,7 @@ export default function ExerciseTimer({
   onUse,
   exerciseName,
   initialTarget,
+  useLabel,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -43,6 +44,9 @@ export default function ExerciseTimer({
   exerciseName?: string;
   /** Pre-selects countdown mode with this target (seconds) when > 0. */
   initialTarget?: number;
+  /** Overrides the "Log N sec" button text (e.g. "Done" when the timer is
+      free-standing and nothing is written back); also keeps it enabled. */
+  useLabel?: string;
 }) {
   const [mode, setMode]       = useState<Mode>(initialTarget && initialTarget > 0 ? 'countdown' : 'stopwatch');
   const [target, setTarget]   = useState<number>(initialTarget && initialTarget > 0 ? initialTarget : 60);
@@ -210,14 +214,14 @@ export default function ExerciseTimer({
 
           {/* Log the measured time */}
           <TouchableOpacity
-            style={[s.useBtn, measured <= 0 && !(mode === 'countdown') && s.useBtnDisabled]}
+            style={[s.useBtn, !useLabel && measured <= 0 && !(mode === 'countdown') && s.useBtnDisabled]}
             onPress={handleUse}
-            disabled={measured <= 0 && mode !== 'countdown'}
+            disabled={!useLabel && measured <= 0 && mode !== 'countdown'}
             activeOpacity={0.85}
           >
             <MaterialCommunityIcons name="check" size={16} color={COLORS.text.primary} />
             <Text style={s.useBtnText}>
-              {measured > 0 ? `Log ${measured} sec` : mode === 'countdown' ? `Log ${target} sec` : 'Log time'}
+              {useLabel ?? (measured > 0 ? `Log ${measured} sec` : mode === 'countdown' ? `Log ${target} sec` : 'Log time')}
             </Text>
           </TouchableOpacity>
         </View>

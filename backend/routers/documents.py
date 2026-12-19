@@ -571,16 +571,17 @@ async def build_plan_from_document(
     prs_docs    = await prs_cursor.to_list(10)
 
     # ── Run LLM extraction ────────────────────────────────────────────────────
-    from services.plan_extractor import extract_plan_from_text, build_annual_plan, log_extraction
+    from services.plan_extractor import extract_plan_with_week_details, build_annual_plan, log_extraction
 
     extraction_meta: dict = {}
     plan_dict: dict = {}
     confidence: dict = {}
+    week_details: dict = {}
     success = False
     skeleton_mode = False
 
     try:
-        extraction_meta = await extract_plan_from_text(
+        extraction_meta, week_details = await extract_plan_with_week_details(
             parsed_text  = parsed_text,
             profile      = profile_doc,
             prs          = prs_docs,
@@ -631,17 +632,21 @@ async def build_plan_from_document(
 
         # Build the full AnnualPlan from the extracted structure
         plan_dict = build_annual_plan(
-            extracted = extracted,
-            user_id   = userId,
-            doc_id    = doc_id,
+            extracted    = extracted,
+            user_id      = userId,
+            doc_id       = doc_id,
+            week_details = week_details,
         )
         success = True
 
         logger.info(
-            "[BUILD PLAN] user=%s doc=%s skeleton=%s phases=%d total_weeks=%d cost=$%.4f",
+            "[BUILD PLAN] user=%s doc=%s skeleton=%s phases=%d total_weeks=%d "
+            "weeks_detailed=%s/%s cost=$%.4f",
             userId, doc_id, skeleton_mode,
             len(extracted.get("phases", [])),
             extracted.get("totalWeeks", 0),
+            extraction_meta.get("weeks_detailed", 0),
+            extraction_meta.get("weeks_attempted", 0),
             extraction_meta.get("approx_cost_usd", 0),
         )
 
