@@ -62,11 +62,75 @@ def _entitlement_status(doc: Optional[dict]) -> dict:
     return {"plan": "pro", "expiresAt": expires_iso}
 
 
+def billing_enforced() -> bool:
+    """Master switch: until BILLING_ENFORCE=1 is set on the backend, every
+    gate below is a no-op and the app behaves exactly as it does today."""
+    return os.environ.get("BILLING_ENFORCE", "") == "1"
+
+
+FREE_LIFETIME_IMPORTS = 1  # the one taster import a free account gets
+
+
+async def check_import_allowance(db, user_id: str) -> dict:
+    """May this user run a plan extraction? Returns
+    {allowed, reason, plan, remainingCredits}. Never raises.
+
+    pro -> unlimited; free -> FREE_LIFETIME_IMPORTS lifetime, then purchased
+    import credits (one credit per Build-Plan RUN — there is no extraction
+    cache, so a re-run costs the business the same as a new file)."""
+    if not billing_enforced():
+        return {"allowed": True, "reason": "billing_off", "plan": "free", "remainingCredits": None}
+    doc = await db.entitlements.find_one({"userId": user_id})
+    status = _entitlement_status(doc)
+    if status["plan"] == "pro":
+        return {"allowed": True, "reason": "pro", "plan": "pro", "remainingCredits": None}
+    used = int((doc or {}).get("importsUsed") or 0)
+    credits = int((doc or {}).get("importCredits") or 0)
+    if used < FREE_LIFETIME_IMPORTS:
+        return {"allowed": True, "reason": "free_allowance", "plan": "free", "remainingCredits": credits}
+    if credits > 0:
+        return {"allowed": True, "reason": "credit", "plan": "free", "remainingCredits": credits}
+    return {"allowed": False, "reason": "no_allowance", "plan": "free", "remainingCredits": 0}
+
+
+async def consume_import_allowance(db, user_id: str) -> None:
+    """Record one extraction run AFTER it succeeded: free allowance first,
+    then a purchased credit. No-op while billing is off or for pro users."""
+    if not billing_enforced():
+        return
+    doc = await db.entitlements.find_one({"userId": user_id})
+    if _entitlement_status(doc)["plan"] == "pro":
+        return
+    used = int((doc or {}).get("importsUsed") or 0)
+    if used < FREE_LIFETIME_IMPORTS:
+        await db.entitlements.update_one(
+            {"userId": user_id}, {"$inc": {"importsUsed": 1}}, upsert=True)
+    else:
+        await db.entitlements.update_one(
+            {"userId": user_id, "importCredits": {"$gt": 0}},
+            {"$inc": {"importCredits": -1}})
+
+
+async def require_pro(db, user_id: str, feature: str) -> None:
+    """Raise 402 when billing is enforced and the user isn't pro."""
+    if not billing_enforced():
+        return
+    doc = await db.entitlements.find_one({"userId": user_id})
+    if _entitlement_status(doc)["plan"] != "pro":
+        raise HTTPException(status_code=402, detail=f"{feature} is a Pro feature.")
+
+
 @billing_router.get("/billing/entitlement")
 async def get_entitlement(userId: str = Depends(get_current_user)):
     from server import db  # local import — avoids circular at module load
     doc = await db.entitlements.find_one({"userId": userId})
-    return _entitlement_status(doc)
+    out = _entitlement_status(doc)
+    # The client shows locks/paywalls only while the backend enforces them,
+    # so flipping BILLING_ENFORCE turns the paid tier on app-wide at once.
+    out["enforced"] = billing_enforced()
+    out["importCredits"] = int((doc or {}).get("importCredits") or 0)
+    out["importsUsed"] = int((doc or {}).get("importsUsed") or 0)
+    return out
 
 
 @billing_router.post("/billing/revenuecat/webhook")

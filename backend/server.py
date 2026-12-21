@@ -5337,6 +5337,10 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
     if not _openai_client or not _supabase_client:
         raise HTTPException(status_code=503, detail="Coach service not ready yet")
 
+    # Billing gate — no-op until BILLING_ENFORCE=1 (see routers/billing.py)
+    from routers.billing import require_pro
+    await require_pro(db, userId, "Pocket Coach")
+
     # ── 0. Trim conversation history early so the truncation flag can be shown
     #      to the model in its system prompt (consistency-rule support).
     limited_history, history_truncated = trim_coach_history(request.conversation_history or [])

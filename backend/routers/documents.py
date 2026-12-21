@@ -565,6 +565,17 @@ async def build_plan_from_document(
             detail="No text was extracted from this document. Try re-parsing it first.",
         )
 
+    # ── Billing gate (no-op until BILLING_ENFORCE=1) ──────────────────────────
+    # Every Build-Plan RUN spends real AI money, so each run consumes the free
+    # allowance or a purchased import credit; pro is unlimited.
+    from routers.billing import check_import_allowance, consume_import_allowance
+    allowance = await check_import_allowance(db, userId)
+    if not allowance["allowed"]:
+        raise HTTPException(
+            status_code=402,
+            detail="You've used your free import. Get Pro for unlimited imports, or an import pack.",
+        )
+
     # ── Load user profile + PRs ───────────────────────────────────────────────
     profile_doc = await db.profile.find_one({"userId": userId}) or {}
     prs_cursor  = db.prs.find({"userId": userId}).sort("date", -1).limit(10)
@@ -610,6 +621,7 @@ async def build_plan_from_document(
                 success         = True,
                 skeleton_mode   = True,
             )
+            await consume_import_allowance(db, userId)
             active_plan = await db.saved_plans.find_one({"userId": userId, "status": "active"})
             return {
                 "proposedPlan":           None,
@@ -638,6 +650,7 @@ async def build_plan_from_document(
             week_details = week_details,
         )
         success = True
+        await consume_import_allowance(db, userId)
 
         logger.info(
             "[BUILD PLAN] user=%s doc=%s skeleton=%s phases=%d total_weeks=%d "
