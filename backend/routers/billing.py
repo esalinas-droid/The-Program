@@ -23,6 +23,14 @@ logger = logging.getLogger(__name__)
 
 billing_router = APIRouter()
 
+# Consumable products → import credits granted per purchase. Product ids
+# must match App Store Connect / Play Console exactly when Eric creates
+# them; unknown consumables fall back to 1 credit and log a warning.
+IMPORT_PACK_CREDITS = {
+    "import_pack_5": 5,
+    "import_pack_10": 10,
+}
+
 # RevenueCat event types that grant / keep the entitlement active.
 _ACTIVATING_EVENTS = {
     "INITIAL_PURCHASE",
@@ -166,13 +174,18 @@ async def revenuecat_webhook(request: Request, authorization: Optional[str] = He
 
     if event_type in _ACTIVATING_EVENTS:
         if event_type == "NON_RENEWING_PURCHASE":
-            # Consumable (e.g. an import bundle): credit it, don't flip plan.
+            # Consumable (an import bundle): credit it, don't flip plan.
+            product_id = str(event.get("product_id") or "")
+            credits = IMPORT_PACK_CREDITS.get(product_id)
+            if credits is None:
+                logger.warning(f"[Billing] unknown consumable product_id={product_id!r} — crediting 1")
+                credits = 1
             await db.entitlements.update_one(
                 {"userId": user_id},
-                {"$set": update, "$inc": {"importCredits": 1}},
+                {"$set": update, "$inc": {"importCredits": credits}},
                 upsert=True,
             )
-            return {"ok": True, "applied": "import_credit"}
+            return {"ok": True, "applied": "import_credit", "credits": credits}
         update["status"] = "pro"
         update["expiresAtMs"] = event.get("expiration_at_ms")
         await db.entitlements.update_one({"userId": user_id}, {"$set": update}, upsert=True)
