@@ -21,6 +21,7 @@ import { getProfile, saveProfile } from '../../src/utils/storage';
 import { substitutionApi, programApi, readinessApi, painReportApi, logApi, streakApi, badgesApi, prApi, exerciseApi, warmupApi, analyticsApi, progressionApi, LoadSuggestion } from '../../src/utils/api';
 import { getProgramSession, getTodayDayName, getTodaySession } from '../../src/data/programData';
 import { getLocalDateString } from '../../src/utils/dateHelpers';
+import { sessionDisplay, sessionDisplayLabel, planHasIntensitySplit } from '../../src/utils/sessionNames';
 import { getBlock } from '../../src/utils/calculations';
 import {
   ADJUST_REASONS, REASON_ICONS, AdjustReason, Alternative,
@@ -5051,6 +5052,10 @@ export default function TodayScreen() {
   const blockLabel   = (((apiSession as any)?.block as string) || ((apiSession as any)?.phase as string) || BLOCK_LABELS[block] || `BLOCK ${block}`).toUpperCase();
   const dayNum       = DAY_NUM[todayName] || 1;
   const sessionType  = apiSession?.session?.sessionType || todaySession?.sessionType || 'Heavy Upper';
+  // Display: title the session by what it trains; the intensity word becomes
+  // a small tag, shown only when this plan really has heavy and light days.
+  const planSessionTypes = ((apiSession as any)?.planSessionTypes as string[] | undefined) ?? null;
+  const sessionDisp = sessionDisplay(sessionType, planSessionTypes);
   const sessionObj   = SESSION_OBJECTIVES[sessionType] || todaySession?.intentRPETarget || '';
   const coachNote    = todaySession?.coachingNotes
     || "Drive through today's session with full intent. Build deliberately to your peak and leave no doubt in those supplemental sets.";
@@ -6805,7 +6810,7 @@ export default function TodayScreen() {
               <MaterialCommunityIcons name="check" size={32} color="#C9A84C" />
             </View>
             <Text style={{ fontSize: 11, color: '#C9A84C', letterSpacing: 2, fontWeight: '700', marginBottom: 6 }}>SESSION COMPLETE</Text>
-            <Text style={{ fontSize: 24, fontWeight: '800', color: '#E8E8E6', marginBottom: 20 }}>{sessionStats.sessionType}</Text>
+            <Text style={{ fontSize: 24, fontWeight: '800', color: '#E8E8E6', marginBottom: 20 }}>{sessionDisplayLabel(sessionStats.sessionType, planSessionTypes)}</Text>
             {/* Stats row */}
             <View style={{ flexDirection: 'row', gap: 24, marginBottom: 20 }}>
               {[
@@ -6848,7 +6853,7 @@ export default function TodayScreen() {
                 style={{ flex: 1, borderWidth: 1, borderColor: '#444', borderRadius: 12, paddingVertical: 14, alignItems: 'center' }}
                 onPress={() => {
                   setShowSessionComplete(false);
-                  router.push({ pathname: '/review', params: { setsLogged: String(sessionStats.sets), totalSets: String(totalSets), sessionType: sessionStats.sessionType, week: String(week) } } as any);
+                  router.push({ pathname: '/review', params: { setsLogged: String(sessionStats.sets), totalSets: String(totalSets), sessionType: sessionStats.sessionType, week: String(week), duration: String(sessionStats.durationSeconds ?? 0), hasSplit: planHasIntensitySplit(planSessionTypes) ? '1' : '0' } } as any);
                 }}>
                 <Text style={{ fontSize: 13, fontWeight: '700', color: '#E8E8E6' }}>DONE</Text>
               </TouchableOpacity>
@@ -7054,6 +7059,16 @@ export default function TodayScreen() {
                 <Text style={{ color: GOLD, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.semibold }}>Paste workout text</Text>
               </TouchableOpacity>
 
+              {/* Upload a workout file (coach file: one day or a full program) */}
+              <TouchableOpacity
+                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm, paddingVertical: SPACING.lg, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: GOLD + '40', backgroundColor: GOLD + '08' }}
+                onPress={() => router.push({ pathname: '/import-document', params: { intent: 'today' } } as any)}
+                activeOpacity={0.75}
+              >
+                <MaterialCommunityIcons name="file-upload-outline" size={18} color={GOLD} />
+                <Text style={{ color: GOLD, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.semibold }}>Upload workout file</Text>
+              </TouchableOpacity>
+
               {/* Log different session */}
               <TouchableOpacity
                 style={{ alignItems: 'center', paddingVertical: SPACING.md }}
@@ -7105,6 +7120,15 @@ export default function TodayScreen() {
             >
               <MaterialCommunityIcons name="text-box-edit-outline" size={18} color={GOLD} />
               <Text style={{ color: GOLD, fontSize: 14, fontWeight: '600' }}>Paste workout text</Text>
+            </TouchableOpacity>
+            {/* Upload a workout file (coach file: one day or a full program) */}
+            <TouchableOpacity
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 14, borderWidth: 1, borderColor: GOLD + '40', backgroundColor: GOLD + '0D', paddingHorizontal: 20, paddingVertical: 12 }}
+              onPress={() => router.push({ pathname: '/import-document', params: { intent: 'today' } } as any)}
+              activeOpacity={0.8}
+            >
+              <MaterialCommunityIcons name="file-upload-outline" size={18} color={GOLD} />
+              <Text style={{ color: GOLD, fontSize: 14, fontWeight: '600' }}>Upload workout file</Text>
             </TouchableOpacity>
             {/* Add text note */}
           </View>
@@ -7165,7 +7189,14 @@ export default function TodayScreen() {
           <Text style={s.contextLine}>
             {blockLabel}  ·  WEEK {week}  ·  DAY {dayNum}
           </Text>
-          <Text style={s.sessionTitle}>{sessionType}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <Text style={s.sessionTitle}>{sessionDisp.title}</Text>
+            {sessionDisp.tag ? (
+              <View style={{ borderWidth: 1, borderColor: COLORS.accent + '66', backgroundColor: COLORS.accent + '14', borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', letterSpacing: 1.2, color: COLORS.accent }}>{sessionDisp.tag.toUpperCase()}</Text>
+              </View>
+            ) : null}
+          </View>
           {sessionObj ? <Text style={s.sessionObj}>{sessionObj}</Text> : null}
           {/* ── Ask Coach about today's session ── */}
           <AskCoachButton
@@ -7615,6 +7646,17 @@ export default function TodayScreen() {
         >
           <MaterialCommunityIcons name="text-box-edit-outline" size={15} color={COLORS.accent} />
           <Text style={s.addExerciseBtnText}>Paste Workout Text</Text>
+        </TouchableOpacity>
+
+        {/* ── UPLOAD WORKOUT FILE (program mode — a coach file for today, or a
+             full program; the import flow routes each to the right place) ── */}
+        <TouchableOpacity
+          style={s.addExerciseBtn}
+          onPress={() => router.push({ pathname: '/import-document', params: { intent: 'today' } } as any)}
+          activeOpacity={0.7}
+        >
+          <MaterialCommunityIcons name="file-upload-outline" size={15} color={COLORS.accent} />
+          <Text style={s.addExerciseBtnText}>Upload Workout File</Text>
         </TouchableOpacity>
 
         {/* ── ASK COACH (program mode — beside the session actions, where an
@@ -8265,7 +8307,7 @@ export default function TodayScreen() {
         <View ref={sessionCardRef} collapsable={false} style={{ width: 360, height: 640, backgroundColor: '#0A0A0C', padding: 40, justifyContent: 'center', alignItems: 'center' }}>
           <Text style={{ fontSize: 12, color: COLORS.accent, letterSpacing: 3, marginBottom: 20, fontWeight: '700' }}>THE PROGRAM</Text>
           <Text style={{ fontSize: 14, color: COLORS.accent, letterSpacing: 2, marginBottom: 8, fontWeight: '700' }}>SESSION COMPLETE</Text>
-          <Text style={{ fontSize: 28, fontWeight: '800', color: '#E8E8E6', marginBottom: 4 }}>{sessionStats?.sessionType || 'Training'}</Text>
+          <Text style={{ fontSize: 28, fontWeight: '800', color: '#E8E8E6', marginBottom: 4 }}>{sessionStats?.sessionType ? sessionDisplayLabel(sessionStats.sessionType, planSessionTypes) : 'Training'}</Text>
           <View style={{ flexDirection: 'row', gap: 24, marginTop: 20 }}>
             <View style={{ alignItems: 'center' }}>
               <Text style={{ fontSize: 32, fontWeight: '800', color: '#E8E8E6' }}>{sessionStats?.sets || 0}</Text>

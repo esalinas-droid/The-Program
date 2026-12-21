@@ -112,9 +112,14 @@ function statusColor(status: string): string {
 // ── Component ──────────────────────────────────────────────────────────────────
 
 export default function DocumentDetailScreen() {
-  const { id }   = useLocalSearchParams<{ id: string }>();
+  const { id, intent } = useLocalSearchParams<{ id: string; intent?: string }>();
   const router   = useRouter();
   const insets   = useSafeAreaInsets();
+  // intent='today' (from the Today page's "Upload Workout File"): as soon as
+  // parsing finishes, continue straight into extraction. build-plan then
+  // routes a single-day file to tracker-review (log it today) and a
+  // multi-week program to the plan preview — no extra tap in between.
+  const autoRoutedRef = useRef(false);
 
   const [doc,       setDoc]       = useState<UserDocument | null>(null);
   const [loading,   setLoading]   = useState(true);
@@ -175,6 +180,16 @@ export default function DocumentDetailScreen() {
       }
     };
   }, [doc?.parseStatus, id]);
+
+  // ── Auto-continue to extraction when the upload came from Today ──────────
+  useEffect(() => {
+    if (intent !== 'today' || autoRoutedRef.current || !doc) return;
+    const isVideoDoc = doc.documentType === 'form_video';
+    if (doc.parseStatus === 'complete' && !isVideoDoc) {
+      autoRoutedRef.current = true;
+      router.push(`/documents/${id}/build-plan` as any);
+    }
+  }, [intent, doc?.parseStatus, doc?.documentType, id]);
 
   // ── Reparse ───────────────────────────────────────────────────────────────
   const handleReparse = async () => {
