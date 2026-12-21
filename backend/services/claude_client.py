@@ -76,6 +76,36 @@ def friendly_llm_error(exc: Exception) -> str:
     return FRIENDLY_LLM_ERROR
 
 
+# Claude Sonnet pricing (matches plan_extractor._approx_cost): $/1M tokens.
+_INPUT_USD_PER_MTOK = 3.0
+_OUTPUT_USD_PER_MTOK = 15.0
+
+
+async def _log_llm_call(feature: str, user_id: Optional[str], usage, latency_s: float) -> None:
+    """Record real token usage + cost in Mongo `llm_calls` so pricing can use
+    measured numbers (imports already log to llm_extractions; this covers
+    coach chat, insights, summaries and the rest). Never raises and never
+    blocks a reply on failure — logging must not break the feature."""
+    try:
+        in_tok = int(getattr(usage, "input_tokens", 0) or 0)
+        out_tok = int(getattr(usage, "output_tokens", 0) or 0)
+        cost = round((in_tok * _INPUT_USD_PER_MTOK + out_tok * _OUTPUT_USD_PER_MTOK) / 1_000_000, 6)
+        from datetime import datetime, timezone
+        import server  # lazy — server imports this module at startup
+        await server.db.llm_calls.insert_one({
+            "feature": feature,
+            "userId": user_id,
+            "inputTokens": in_tok,
+            "outputTokens": out_tok,
+            "approx_cost_usd": cost,
+            "latency_seconds": round(latency_s, 2),
+            "model": get_model(),
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+        })
+    except Exception:
+        pass
+
+
 async def claude_complete(
     system: str,
     user_text: str = "",
@@ -84,6 +114,8 @@ async def claude_complete(
     history: Optional[List[Dict[str, str]]] = None,
     max_tokens: int = 2000,
     fail_on_truncation: bool = False,
+    feature: str = "other",
+    log_user_id: Optional[str] = None,
 ) -> str:
     """One-shot Claude completion; returns the response text.
 
@@ -122,12 +154,15 @@ async def claude_complete(
     else:
         messages.append({"role": "user", "content": user_text})
 
+    import time as _time
+    _t0 = _time.monotonic()
     resp = await _get_client().messages.create(
         model=get_model(),
         max_tokens=max_tokens,
         system=system,
         messages=messages,
     )
+    await _log_llm_call(feature, log_user_id, getattr(resp, "usage", None), _time.monotonic() - _t0)
     if fail_on_truncation and getattr(resp, "stop_reason", None) == "max_tokens":
         raise ClaudeTruncated(
             f"Response hit the max_tokens={max_tokens} cap; output is incomplete."

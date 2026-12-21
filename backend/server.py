@@ -4264,6 +4264,7 @@ async def create_session_rating(body: SessionRatingCreate, userId: str = Depends
                 ctx += f" Athlete note: {body.notes}"
 
             raw_insight = await _claude_complete(
+                feature="session_insight", log_user_id=userId,
                 system=(
                     "You are a strength coach. Give 1-2 sentences of post-session insight based on the data. "
                     "Be specific and actionable. Focus on recovery, readiness, or a performance signal. "
@@ -5209,6 +5210,7 @@ async def _update_coach_memory(user_id: str):
         existing = (mem_doc or {}).get("summary") or "(no memory yet)"
 
         new_summary = await _claude_complete(
+            feature="coach_memory", log_user_id=user_id,
             system=_MEMORY_SYSTEM_MSG,
             user_text=f"EXISTING MEMORY:\n{existing}\n\nNEW CONVERSATION EXCERPTS:\n{excerpts}",
             max_tokens=1200,
@@ -5299,6 +5301,7 @@ async def correct_coach_memory(body: MemoryCorrectionRequest, userId: str = Depe
     existing = (mem_doc or {}).get("summary") or "(no memory yet)"
     try:
         new_summary = await _claude_complete(
+            feature="coach_memory", log_user_id=userId,
             system=_MEMORY_SYSTEM_MSG,
             user_text=(
                 f"EXISTING MEMORY:\n{existing}\n\n"
@@ -6153,6 +6156,7 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
     # ── 9c. Single LLM call — history passed as prior turns ──────────────────
     try:
         response_text = await _claude_complete(
+            feature="coach_chat", log_user_id=userId,
             system=system_prompt,
             user_text=request.message,
             history=_chat_history,
@@ -7999,6 +8003,7 @@ async def upload_program(body: UploadRequest, userId: str = Depends(get_current_
                    '"notes": "..."}')
 
         raw = await claude_complete(
+            feature="program_doc_analysis", log_user_id=userId,
             system="You are an expert strength coach analyzing a client's workout program documents. Extract structured data. Return ONLY valid JSON.",
             user_text=prompt,
             max_tokens=4000,
@@ -8059,6 +8064,7 @@ async def upload_medical(body: UploadRequest, userId: str = Depends(get_current_
                    '"summary": "Overall assessment in 1-2 sentences"}')
 
         raw = await claude_complete(
+            feature="medical_doc_analysis", log_user_id=userId,
             system=(
                 "You are a sports medicine AI assistant analyzing medical documents for a strength training program. "
                 "Identify conditions, injuries, and limitations that affect training. "
@@ -8600,6 +8606,7 @@ Write a weekly review as JSON (no markdown):
 }}"""
 
             raw = await _claude_complete(
+                feature="weekly_review", log_user_id=userId,
                 system="You are an expert strength coach writing weekly training reviews. Be specific, data-driven, and use a direct coaching voice. Return ONLY valid JSON.",
                 user_text=ai_prompt,
                 max_tokens=1500,
