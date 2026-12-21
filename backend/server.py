@@ -2143,13 +2143,54 @@ def _session_weekday(session) -> int | None:
     Imported plans carry the document's real weekday in the session objective
     ("Saturday Strong Non-Traditional") while their stored dayNumber may be a
     generic slot (Mon/Tue/Wed/Fri/Sat), so a named weekday wins; a dayNumber
-    already in 1..7 is the fallback."""
-    low = str(getattr(session, 'objective', '') or '').lower()
+    already in 1..7 is the fallback. Takes a Session model or a plain dict
+    (plans read straight from Mongo arrive as dicts)."""
+    if isinstance(session, dict):
+        obj = session.get('objective', '')
+        dn  = session.get('dayNumber', None)
+    else:
+        obj = getattr(session, 'objective', '')
+        dn  = getattr(session, 'dayNumber', None)
+    low = str(obj or '').lower()
     for name, off in _DAY_TO_OFFSET.items():
         if name in low:
             return off + 1
-    dn = getattr(session, 'dayNumber', None)
     return dn if isinstance(dn, int) and 1 <= dn <= 7 else None
+
+
+def _plan_week_dict(plan: dict, week_num: int) -> dict | None:
+    """The {week} dict of a saved-plan document for week_num, or None."""
+    try:
+        for _ph in plan.get("phases") or []:
+            for _bl in _ph.get("blocks") or []:
+                for _wk in _bl.get("weeks") or []:
+                    if _wk.get("weekNumber") == week_num:
+                        return _wk
+    except Exception:
+        return None
+    return None
+
+
+def _plan_block_phase_for_week(plan: dict, week_num: int) -> tuple[str, str] | None:
+    """(block label, phase label) the plan itself gives week_num, or None.
+
+    The coach chat's TRAINING CONTEXT line used to be computed from a
+    hardcoded annual template (deloads every 4th week, Intro/Build/Peak),
+    which contradicted imported plans — the plan the user uploaded is the
+    source of truth for blocks, phases and deloads."""
+    try:
+        for _ph in plan.get("phases") or []:
+            for _bl in _ph.get("blocks") or []:
+                for _wk in _bl.get("weeks") or []:
+                    if _wk.get("weekNumber") == week_num:
+                        phase_label = str(_ph.get("phaseName") or "").strip() or "Main"
+                        if _wk.get("isDeload"):
+                            phase_label = "Deload"
+                        block_label = str(_bl.get("blockNumber") or _ph.get("phaseNumber") or 1)
+                        return block_label, phase_label
+    except Exception:
+        return None
+    return None
 
 def _generate_calendar_events(
     plan,
@@ -3351,7 +3392,10 @@ def _planned_sessions_between(profile_doc: dict, start_date: str, end_date: str)
         fallback = int(prof.get("trainingDaysCount", 4) or 4)
     except Exception:
         fallback = 4
-    preferred = prof.get("preferredDays") or []
+    # preferredDays are stored lowercase ("monday"); strftime("%A") yields
+    # "Monday". The old exact-match compare never matched, so every planned
+    # count came out 0 and Home showed "4/0 sessions" at "400%" completion.
+    preferred = {str(p).lower() for p in (prof.get("preferredDays") or [])}
     if not preferred:
         return fallback
     try:
@@ -3363,10 +3407,49 @@ def _planned_sessions_between(profile_doc: dict, start_date: str, end_date: str)
     count = 0
     while d <= d_end:
         ds = d.isoformat()
-        if d.strftime("%A") in preferred and (not program_start or ds >= program_start):
+        if d.strftime("%A").lower() in preferred and (not program_start or ds >= program_start):
             count += 1
         d += _td(days=1)
     return count
+
+
+async def _planned_sessions_from_plan(
+    userId: str, week_num: int, start_date: str, end_date: str, profile_doc: dict,
+) -> Optional[int]:
+    """Planned-session count for the week from the ACTIVE plan itself, or None.
+
+    An imported plan's week carries its own sessions on its own weekdays
+    (e.g. 5 days Mon/Wed/Fri/Sat/Sun, or a 3-day bodyweight week), which can
+    differ from the athlete's preferredDays — the plan is the source of truth
+    for how many sessions this week holds. Falls back (returns None) whenever
+    there is no active plan or the week isn't in it."""
+    try:
+        plan = await db.saved_plans.find_one({"userId": userId, "status": "active"})
+        if not plan:
+            return None
+        wk = _plan_week_dict(plan, week_num)
+        if not wk:
+            return None
+        sessions = wk.get("sessions") or []
+        if not sessions:
+            return None
+        from datetime import date as _date, timedelta as _td
+        d0 = _date.fromisoformat(str(start_date)[:10])
+        d1 = _date.fromisoformat(str(end_date)[:10])
+        monday = d0 - _td(days=d0.weekday())
+        program_start = str((profile_doc or {}).get("programStartDate") or "")[:10]
+        count = 0
+        for s in sessions:
+            wd = _session_weekday(s)
+            if not wd:
+                count += 1   # unplaceable session still counts as planned
+                continue
+            s_date = monday + _td(days=wd - 1)
+            if d0 <= s_date <= d1 and (not program_start or s_date.isoformat() >= program_start):
+                count += 1
+        return count
+    except Exception:
+        return None
 
 @api_router.get("/log/stats/week/{week_num}")
 async def get_week_stats(
@@ -3398,9 +3481,18 @@ async def get_week_stats(
     # treated as done.
     query["completed"] = {"$ne": "no"}
 
+    # The active plan's own week (when there is one) defines how many sessions
+    # are planned — an imported plan can train 5 days while preferredDays says
+    # 4, or drop to 3 on a lighter week.
+    _planned_plan: Optional[int] = None
+    if start_date and end_date and not free_mode:
+        _planned_plan = await _planned_sessions_from_plan(
+            userId, week_num, start_date, end_date, profile,
+        )
+
     docs = await db.log.find(query).to_list(500)
     if not docs:
-        _planned_empty = (
+        _planned_empty = _planned_plan if _planned_plan is not None else (
             _planned_sessions_between(profile, start_date, end_date)
             if (start_date and end_date)
             else (int(profile.get("trainingDaysCount", 4)) if profile else 4)
@@ -3416,9 +3508,10 @@ async def get_week_stats(
     session_dates = set(d.get("date") for d in docs if d.get("date"))
     sessions_completed = len(session_dates)
 
-    # Planned = actual scheduled days in the range (matches the Schedule tab);
+    # Planned = the active plan's own sessions for this week when there is
+    # one, else actual scheduled days in the range (matches the Schedule tab);
     # the legacy week-number path keeps the profile's weekly target.
-    sessions_planned = (
+    sessions_planned = _planned_plan if _planned_plan is not None else (
         _planned_sessions_between(profile, start_date, end_date)
         if (start_date and end_date)
         else (int(profile.get("trainingDaysCount", 4)) if profile else 4)
@@ -5309,10 +5402,23 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
         logger.warning(f"[CoachChat] analytics/trends failed (non-fatal): {_an_err}")
 
     # ── 3. Training week / block / phase ──────────────────────────────────────
+    # The ACTIVE plan (imported or generated) is the source of truth for block,
+    # phase and deloads. Only when no plan week matches does the generic annual
+    # template (deloads every 4th week, Intro/Build/Peak) stand in — it used to
+    # be the only source and contradicted uploaded programs (e.g. told the
+    # coach week 10 was mid-block when the user's own program deloaded week 9).
     week = profile_doc.get('currentWeek', 1) if profile_doc else 1
     block = 1 if week <= 4 else 2 if week <= 8 else 3 if week <= 12 else 4 if week <= 20 else 5 if week <= 32 else 6 if week <= 44 else 7
     deload_weeks = [4,8,12,20,24,28,32,36,40,44,48,52]
     phase = "Deload" if week in deload_weeks else (["Intro","Build","Peak"][(week - max([0]+[dw for dw in deload_weeks if dw < week]) - 1) % 3])
+    try:
+        _bp_plan = await db.saved_plans.find_one({"userId": userId, "status": "active"})
+        if _bp_plan:
+            _bp = _plan_block_phase_for_week(_bp_plan, week)
+            if _bp:
+                block, phase = _bp
+    except Exception as _bp_err:
+        logger.warning(f"[CoachChat] plan block/phase lookup failed (non-fatal): {_bp_err}")
 
     # ── 4. Today's readiness check (if done) ─────────────────────────────────
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")

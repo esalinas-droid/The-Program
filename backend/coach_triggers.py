@@ -164,10 +164,35 @@ async def check_rpe_climb(db: Any, userId: str, profile: dict) -> tuple[bool, di
 # TRIGGER 5 — deload_due  (priority 40)
 # ═════════════════════════════════════════════════════════════════════════════
 async def check_deload_due(db: Any, userId: str, profile: dict) -> tuple[bool, dict]:
-    """User is in week 4+ of a block with no recovery week taken in 5 weeks."""
+    """User is in week 4+ of a block with no recovery week taken in 5 weeks.
+
+    The ACTIVE plan's own deload schedule wins: when the user's program
+    (imported from their coach or generated) placed a deload in the last 5
+    weeks or has one coming within 2 weeks, recovery is already handled and
+    this card must not fire — it told a user 'you're due for a recovery week
+    (week 10)' when their uploaded program had just deloaded in week 9."""
     current_week = profile.get("currentWeek", 1)
     if current_week < 4:
         return False, {}
+
+    try:
+        plan = await db.saved_plans.find_one({"userId": userId, "status": "active"})
+    except Exception:
+        plan = None
+    if plan:
+        plan_deloads: set[int] = set()
+        for w in (plan.get("deloadWeeks") or []):
+            try:
+                plan_deloads.add(int(w))
+            except (TypeError, ValueError):
+                pass
+        for _ph in plan.get("phases") or []:
+            for _bl in _ph.get("blocks") or []:
+                for _wk in _bl.get("weeks") or []:
+                    if _wk.get("isDeload") and _wk.get("weekNumber"):
+                        plan_deloads.add(int(_wk["weekNumber"]))
+        if any(current_week - 5 < dw <= current_week + 2 for dw in plan_deloads):
+            return False, {}
 
     # Check if a deload was recommended/taken in the last 5 weeks
     five_weeks = _days_ago_str(35)
