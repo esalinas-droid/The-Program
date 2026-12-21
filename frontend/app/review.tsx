@@ -8,6 +8,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { COLORS, SPACING, FONTS, RADIUS, getSessionStyle } from '../src/constants/theme';
 import { sessionRatingApi } from '../src/utils/api';
+import { sessionDisplayLabel } from '../src/utils/sessionNames';
 import AskCoachButton from '../src/components/AskCoachButton';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -54,6 +55,7 @@ export default function ReviewScreen() {
     sessionType: string;
     week:        string;
     duration:    string;
+    hasSplit:    string;
   }>();
 
   const setsLogged  = parseInt(params.setsLogged  || '0', 10);
@@ -61,6 +63,12 @@ export default function ReviewScreen() {
   const sessionType = params.sessionType           || 'Session';
   const week        = parseInt(params.week         || '1', 10);
   const duration    = parseInt(params.duration     || '0', 10);
+  // Display title: "Lower Body" (+ intensity tag only when the plan really
+  // runs heavy and light days — Today passes hasSplit from the plan).
+  const sessionTitle = sessionDisplayLabel(
+    sessionType,
+    params.hasSplit === '1' ? ['Heavy X', 'Speed X'] : params.hasSplit === '0' ? ['Heavy X'] : null,
+  );
 
   const completionPct = totalSets > 0 ? Math.round((setsLogged / totalSets) * 100) : 0;
   const wins          = buildWins(completionPct, setsLogged);
@@ -177,7 +185,7 @@ export default function ReviewScreen() {
           {/* Session type badge */}
           <View style={[s.sessionBadge, { backgroundColor: sessionColors.bg, borderColor: sessionColors.borderColor }]}>
             <Text style={[s.sessionBadgeText, { color: sessionColors.text }]}>
-              {sessionType.toUpperCase()}
+              {sessionTitle.toUpperCase()}
             </Text>
           </View>
         </Animated.View>

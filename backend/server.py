@@ -1864,6 +1864,21 @@ async def get_today_session_mongo(client_date: str = None, userId: str = Depends
             result["planId"] = getattr(plan, "planId", "")
             # Imported plans carry their own warm-up/cool-down content.
             result["isImported"] = bool(getattr(plan, "sourceDocumentId", None))
+            # Every distinct sessionType in the plan. The client uses this to
+            # decide whether intensity words (Heavy/Speed) are meaningful for
+            # this program — a plan where every day is "Heavy X" has no
+            # heavy/light split, so "Heavy" is noise in the session title.
+            try:
+                _pst: set = set()
+                for _tp in (plan.phases or []):
+                    for _tb in (_tp.blocks or []):
+                        for _tw in (_tb.weeks or []):
+                            for _ts in (_tw.sessions or []):
+                                if _ts.sessionType:
+                                    _pst.add(str(_ts.sessionType))
+                result["planSessionTypes"] = sorted(_pst)
+            except Exception:
+                result["planSessionTypes"] = []
         if is_boxing_user or not result:
             return result
         session = result.get("session", {})
