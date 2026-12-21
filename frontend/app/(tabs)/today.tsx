@@ -7054,6 +7054,16 @@ export default function TodayScreen() {
                 <Text style={{ color: GOLD, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.semibold }}>Paste workout text</Text>
               </TouchableOpacity>
 
+              {/* Upload a workout file (coach file: one day or a full program) */}
+              <TouchableOpacity
+                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACING.sm, paddingVertical: SPACING.lg, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: GOLD + '40', backgroundColor: GOLD + '08' }}
+                onPress={() => router.push({ pathname: '/import-document', params: { intent: 'today' } } as any)}
+                activeOpacity={0.75}
+              >
+                <MaterialCommunityIcons name="file-upload-outline" size={18} color={GOLD} />
+                <Text style={{ color: GOLD, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.semibold }}>Upload workout file</Text>
+              </TouchableOpacity>
+
               {/* Log different session */}
               <TouchableOpacity
                 style={{ alignItems: 'center', paddingVertical: SPACING.md }}
@@ -7105,6 +7115,15 @@ export default function TodayScreen() {
             >
               <MaterialCommunityIcons name="text-box-edit-outline" size={18} color={GOLD} />
               <Text style={{ color: GOLD, fontSize: 14, fontWeight: '600' }}>Paste workout text</Text>
+            </TouchableOpacity>
+            {/* Upload a workout file (coach file: one day or a full program) */}
+            <TouchableOpacity
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 14, borderWidth: 1, borderColor: GOLD + '40', backgroundColor: GOLD + '0D', paddingHorizontal: 20, paddingVertical: 12 }}
+              onPress={() => router.push({ pathname: '/import-document', params: { intent: 'today' } } as any)}
+              activeOpacity={0.8}
+            >
+              <MaterialCommunityIcons name="file-upload-outline" size={18} color={GOLD} />
+              <Text style={{ color: GOLD, fontSize: 14, fontWeight: '600' }}>Upload workout file</Text>
             </TouchableOpacity>
             {/* Add text note */}
           </View>
@@ -7615,6 +7634,17 @@ export default function TodayScreen() {
         >
           <MaterialCommunityIcons name="text-box-edit-outline" size={15} color={COLORS.accent} />
           <Text style={s.addExerciseBtnText}>Paste Workout Text</Text>
+        </TouchableOpacity>
+
+        {/* ── UPLOAD WORKOUT FILE (program mode — a coach file for today, or a
+             full program; the import flow routes each to the right place) ── */}
+        <TouchableOpacity
+          style={s.addExerciseBtn}
+          onPress={() => router.push({ pathname: '/import-document', params: { intent: 'today' } } as any)}
+          activeOpacity={0.7}
+        >
+          <MaterialCommunityIcons name="file-upload-outline" size={15} color={COLORS.accent} />
+          <Text style={s.addExerciseBtnText}>Upload Workout File</Text>
         </TouchableOpacity>
 
         {/* ── ASK COACH (program mode — beside the session actions, where an

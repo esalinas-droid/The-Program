@@ -21,7 +21,7 @@ import {
   ScrollView,
   Animated,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
@@ -109,6 +109,11 @@ function mimeToAccent(mime: string): string {
 export default function ImportDocumentScreen() {
   const router  = useRouter();
   const insets  = useSafeAreaInsets();
+  // intent='today': the user came from the Today page to upload a daily
+  // workout (or a bigger coach file). Forwarded to the document screen so it
+  // can continue straight into extraction.
+  const { intent } = useLocalSearchParams<{ intent?: string }>();
+  const fromToday  = intent === 'today';
 
   const [phase, setPhase]         = useState<Phase>('idle');
   const [file, setFile]           = useState<PickedFile | null>(null);
@@ -327,7 +332,7 @@ export default function ImportDocumentScreen() {
     if (!data?.documentId) {
       throw new Error('Upload succeeded but no document ID was returned. Please try again.');
     }
-    router.replace(`/documents/${data.documentId}` as any);
+    router.replace(`/documents/${data.documentId}${fromToday ? '?intent=today' : ''}` as any);
   };
 
   // Web upload (XHR — real progress)
@@ -363,7 +368,7 @@ export default function ImportDocumentScreen() {
                 reject(new Error('Upload succeeded but no document ID was returned. Please try again.'));
                 return;
               }
-              router.replace(`/documents/${data.documentId}` as any);
+              router.replace(`/documents/${data.documentId}${fromToday ? '?intent=today' : ''}` as any);
               resolve();
             } catch {
               reject(new Error('Invalid server response'));
@@ -428,11 +433,17 @@ export default function ImportDocumentScreen() {
               <View style={s.heroIcon}>
                 <MaterialCommunityIcons name="file-upload-outline" size={52} color={COLORS.accent} />
               </View>
-              <Text style={s.heroTitle}>Upload Your Program</Text>
+              <Text style={s.heroTitle}>{fromToday ? "Upload Today's Workout" : 'Upload Your Program'}</Text>
               <Text style={s.heroSub}>
-                Upload a coach-built plan and the app will extract the text for you.
-                Supported: PDF, Word, Excel, CSV, text files, photos of written plans,
-                and videos as form examples.
+                {fromToday
+                  ? "A single day's workout or a full program — both work. One day " +
+                    'becomes a session you can log right away; a full program (a ' +
+                    'week, a block, or more) becomes a scheduled plan so your ' +
+                    'progress is tracked across weeks. Supported: PDF, Word, Excel, ' +
+                    'CSV, text files, and photos of written plans.'
+                  : 'Upload a coach-built plan and the app will extract the text for you. ' +
+                    'Supported: PDF, Word, Excel, CSV, text files, photos of written plans, ' +
+                    'and videos as form examples.'}
               </Text>
             </View>
 
