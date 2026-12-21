@@ -10,6 +10,12 @@
  * tag is dropped.
  */
 
+/** Imported plans can store enum-style types ("SessionType.ME_LOWER",
+ *  "FULL_BODY") whose dots/underscores defeat the word-boundary regexes
+ *  below. Match against a spaced copy; display still uses the raw string. */
+const matchable = (s: string): string =>
+  (s || '').replace(/^SessionType\./i, '').replace(/[._]+/g, ' ').trim();
+
 const INTENSITY_RULES: Array<{ re: RegExp; tag: string }> = [
   { re: /speed|dynamic effort|\bde\b/i,                    tag: 'Speed'  },
   { re: /repetition|rep effort|hypertrophy|volume/i,       tag: 'Volume' },
@@ -25,7 +31,7 @@ const FOCUS_RULES: Array<{ re: RegExp; title: string }> = [
 ];
 
 export function intensityOf(sessionType: string): string | null {
-  const t = sessionType || '';
+  const t = matchable(sessionType);
   for (const { re, tag } of INTENSITY_RULES) if (re.test(t)) return tag;
   return null;
 }
@@ -64,9 +70,10 @@ export function sessionDisplay(
   const raw = (sessionType || '').trim();
   if (!raw) return { title: 'Training', tag: null };
 
+  const m = matchable(raw);
   let title: string | null = null;
   for (const { re, title: t } of FOCUS_RULES) {
-    if (re.test(raw)) { title = t; break; }
+    if (re.test(m)) { title = t; break; }
   }
   if (!title) return { title: raw, tag: null };
 

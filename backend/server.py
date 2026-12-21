@@ -2207,6 +2207,22 @@ def _plan_block_phase_for_week(plan: dict, week_num: int) -> tuple[str, str] | N
         return None
     return None
 
+
+def _plan_max_week(plan: dict) -> int | None:
+    """Highest weekNumber the plan defines, or None."""
+    try:
+        nums = [
+            int(_wk.get("weekNumber"))
+            for _ph in plan.get("phases") or []
+            for _bl in _ph.get("blocks") or []
+            for _wk in _bl.get("weeks") or []
+            if _wk.get("weekNumber") is not None
+        ]
+        return max(nums) if nums else None
+    except Exception:
+        return None
+
+
 def _generate_calendar_events(
     plan,
     preferred_days: list,
@@ -5430,6 +5446,15 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
         _bp_plan = await db.saved_plans.find_one({"userId": userId, "status": "active"})
         if _bp_plan:
             _bp = _plan_block_phase_for_week(_bp_plan, week)
+            if _bp is None:
+                # The profile week auto-advances and can run past the plan's
+                # last week; the Today endpoint clamps to the plan's final
+                # week, so the chat context must too or it falls back to the
+                # generic template and contradicts the plan.
+                _max_wk = _plan_max_week(_bp_plan)
+                if _max_wk and week > _max_wk:
+                    week = _max_wk
+                    _bp = _plan_block_phase_for_week(_bp_plan, week)
             if _bp:
                 block, phase = _bp
     except Exception as _bp_err:
