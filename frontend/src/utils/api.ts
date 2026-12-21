@@ -516,6 +516,13 @@ export const painReportApi = {
   getRecent: (days?: number) => api(`/pain-report${days ? `?days=${days}` : ''}`),
 };
 
+// Billing / entitlements (RevenueCat is the source of truth; the backend
+// mirrors it so AI features can gate server-side)
+export const billingApi = {
+  entitlement: (): Promise<{ plan: 'free' | 'pro'; expiresAt: string | null }> =>
+    api('/billing/entitlement'),
+};
+
 // Readiness Checks
 export const readinessApi = {
   submit: (data: { sleepQuality: number; soreness: number; moodEnergy: number }) =>

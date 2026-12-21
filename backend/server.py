@@ -1,6 +1,7 @@
 from routers.program import program_router, _store as _prog_store, _id as _prog_id
 from routers.documents import documents_router
 from routers.auth import auth_router, admin_router
+from routers.billing import billing_router
 from middleware import DEFAULT_USER as _PROG_USER, get_current_user
 from coach_triggers import get_active_trigger
 from models.schemas import (
@@ -10412,6 +10413,7 @@ app.include_router(program_router)
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(documents_router, prefix="/api")
+app.include_router(billing_router, prefix="/api")
 
 app.add_middleware(
     CORSMiddleware,
