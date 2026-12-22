@@ -1,11 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, SafeAreaView,
-  StatusBar, Platform, ToastAndroid, Alert, ActivityIndicator,
+  StatusBar, Platform, ToastAndroid, Alert, ActivityIndicator, Modal,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { profileApi } from '../src/utils/api';
+
+const AI_CONSENT_KEY = 'ai_consent_v1';
 
 // ── Design tokens (inline to keep the file self-contained) ────────────────────
 const BG      = '#0A0A0C';
@@ -41,6 +44,28 @@ export default function OnboardingPathPicker() {
   // hides "Just track my training" since the user is already tracking.
   const isSwitchMode = mode === 'switch';
   const [choosingPrograms, setChoosingPrograms] = useState(false);
+
+  // ── AI-data consent (App Store review item) ──────────────────────────────
+  // Shown once, before the first path that sends personal training data to
+  // the AI. Agreement is stored locally and stamped on the profile.
+  const [showConsent, setShowConsent] = useState(false);
+  const pendingAction = useRef<(() => void) | null>(null);
+
+  const withAiConsent = (action: () => void) => async () => {
+    try {
+      if (await AsyncStorage.getItem(AI_CONSENT_KEY)) { action(); return; }
+    } catch { /* storage hiccup → ask again, never block */ }
+    pendingAction.current = action;
+    setShowConsent(true);
+  };
+
+  const agreeToAi = async () => {
+    setShowConsent(false);
+    try { await AsyncStorage.setItem(AI_CONSENT_KEY, new Date().toISOString()); } catch {}
+    profileApi.update({ aiConsentAt: new Date().toISOString() } as any).catch(() => {});
+    pendingAction.current?.();
+    pendingAction.current = null;
+  };
 
   const handleBuild = () => {
     // In switch mode the athlete already has a profile and training history, so
@@ -103,7 +128,7 @@ export default function OnboardingPathPicker() {
         <View style={s.cards}>
 
           {/* CARD 1 — Build my program and coach me */}
-          <TouchableOpacity style={s.card} onPress={handleBuild} activeOpacity={0.82}>
+          <TouchableOpacity style={s.card} onPress={withAiConsent(handleBuild)} activeOpacity={0.82}>
             <View style={s.cardLeft}>
               <View style={[s.iconWrap, { backgroundColor: 'rgba(201,168,76,0.12)' }]}>
                 <MaterialCommunityIcons name="brain" size={26} color={ACCENT} />
@@ -124,7 +149,7 @@ export default function OnboardingPathPicker() {
           </TouchableOpacity>
 
           {/* CARD 2 — Import my program */}
-          <TouchableOpacity style={s.card} onPress={handleImport} activeOpacity={0.82}>
+          <TouchableOpacity style={s.card} onPress={withAiConsent(handleImport)} activeOpacity={0.82}>
             <View style={s.cardLeft}>
               <View style={[s.iconWrap, { backgroundColor: 'rgba(42,157,143,0.12)' }]}>
                 <MaterialCommunityIcons name="upload-outline" size={26} color={TEAL} />
@@ -148,7 +173,7 @@ export default function OnboardingPathPicker() {
           {isSwitchMode && (
             <TouchableOpacity
               style={[s.card, choosingPrograms && { opacity: 0.6 }]}
-              onPress={handleChooseExisting}
+              onPress={withAiConsent(handleChooseExisting)}
               activeOpacity={0.82}
               disabled={choosingPrograms}
             >
@@ -177,7 +202,7 @@ export default function OnboardingPathPicker() {
 
           {/* CARD 3 — Just track (hidden in switch mode) */}
           {!isSwitchMode && (
-            <TouchableOpacity style={s.card} onPress={handleFree} activeOpacity={0.82}>
+            <TouchableOpacity style={s.card} onPress={withAiConsent(handleFree)} activeOpacity={0.82}>
               <View style={s.cardLeft}>
                 <View style={[s.iconWrap, { backgroundColor: 'rgba(42,157,143,0.1)' }]}>
                   <MaterialCommunityIcons name="notebook-outline" size={26} color={TEAL} />
@@ -206,6 +231,33 @@ export default function OnboardingPathPicker() {
         </Text>
 
       </View>
+
+      {/* ── AI-data consent (App Store review item) ───────────────────── */}
+      <Modal visible={showConsent} transparent animationType="fade" onRequestClose={() => setShowConsent(false)}>
+        <View style={s.consentBackdrop}>
+          <View style={s.consentCard}>
+            <View style={[s.iconWrap, { backgroundColor: 'rgba(201,168,76,0.12)', alignSelf: 'center', marginBottom: 12 }]}>
+              <MaterialCommunityIcons name="shield-check-outline" size={26} color={ACCENT} />
+            </View>
+            <Text style={s.consentTitle}>Your coach runs on AI</Text>
+            <Text style={s.consentBody}>
+              To build your program and coach you, The Program sends your training
+              details — profile answers, lifts, logged sessions, injuries, and any
+              documents you upload — to a secure AI service for processing.
+            </Text>
+            <Text style={s.consentBody}>
+              Your data is never sold, and you can delete your account and all of
+              its data anytime in Settings. Training guidance is not medical advice.
+            </Text>
+            <TouchableOpacity style={s.consentAgree} onPress={agreeToAi} activeOpacity={0.85}>
+              <Text style={s.consentAgreeText}>AGREE & CONTINUE</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={s.consentCancel} onPress={() => { pendingAction.current = null; setShowConsent(false); }} activeOpacity={0.7}>
+              <Text style={s.consentCancelText}>Not now</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -239,6 +291,16 @@ const s = StyleSheet.create({
   cardDisabled: { opacity: 0.65 },
   cardLeft:    { flexDirection: 'row', gap: 16, alignItems: 'flex-start' },
   iconWrap:    { width: 52, height: 52, borderRadius: 14, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+
+  // AI-data consent modal
+  consentBackdrop:   { flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'center', padding: 24 },
+  consentCard:       { backgroundColor: SURFACE, borderRadius: 18, borderWidth: 1, borderColor: BORDER, padding: 22 },
+  consentTitle:      { fontSize: 19, fontWeight: FONTS.heavy, color: TEXT, textAlign: 'center', marginBottom: 10 },
+  consentBody:       { fontSize: 13.5, color: TEXT2, lineHeight: 20, textAlign: 'center', marginBottom: 10 },
+  consentAgree:      { backgroundColor: ACCENT, borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 8 },
+  consentAgreeText:  { fontSize: 14, fontWeight: FONTS.heavy, color: '#0A0A0C', letterSpacing: 1 },
+  consentCancel:     { paddingVertical: 12, alignItems: 'center' },
+  consentCancelText: { fontSize: 13, color: MUTED, fontWeight: FONTS.semibold },
   cardText:    { flex: 1, gap: 4 },
   cardTitle:   { fontSize: 17, fontWeight: FONTS.bold, color: TEXT },
   cardDesc:    { fontSize: 13, color: TEXT2, lineHeight: 19 },

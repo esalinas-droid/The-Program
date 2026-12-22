@@ -155,6 +155,15 @@ const STEP_META = [
 
 const TOTAL_STEPS = STEP_META.length; // 14
 
+// ── The 6-question intake (launch decision) ──────────────────────────────────
+// Program mode asks only these, in this order: goal, experience, days/week,
+// best lifts (skippable), equipment, injuries. Positions map to the original
+// step ids, so every render/validation switch below stays untouched and the
+// dropped questions keep working for rebuild prefill and progressive capture
+// (bodyweight → check-ins, recovery → readiness, meet → Home card, current
+// program → the upload path).
+const PROGRAM_STEP_IDS = [2, 3, 6, 4, 8, 10];
+
 const GOALS = [
   { label: 'Strength',             icon: 'weight-lifter'    },
   { label: 'Hypertrophy',          icon: 'arm-flex-outline' },
@@ -588,8 +597,8 @@ export default function OnboardingIntake() {
         default: return false;
       }
     }
-    // ── Full mode: 13 steps ───────────────────────────────────────────────
-    switch (step) {
+    // ── Full mode: validate by the original step id ───────────────────────
+    switch (PROGRAM_STEP_IDS[step - 1] ?? step) {
       case 1:  return userName.trim().length >= 2;
       case 2:  return !!goal;
       case 3:  return !!experience;
@@ -612,7 +621,7 @@ export default function OnboardingIntake() {
     }
   };
 
-  const _totalSteps = isFreeMode ? FREE_TOTAL : TOTAL_STEPS;
+  const _totalSteps = isFreeMode ? FREE_TOTAL : PROGRAM_STEP_IDS.length;
 
   // ── Navigation ─────────────────────────────────────────────────────────────
   const goNext = () => {
@@ -708,6 +717,12 @@ export default function OnboardingIntake() {
       const bw12wNum      = parseFloat(bw12WeekGoal) || 0;
       const sleepNum      = parseFloat(selectedSleep);
       const cleanEquip    = specialtyEquipment.filter(e => e !== 'None of the above');
+      // The 6-question intake no longer asks these — use safe defaults so the
+      // generator never sees NaN/empty; they're refined later via check-ins,
+      // readiness and the "Add a meet" card (progressive capture).
+      const bwSafe        = !isNaN(bwNum) && bwNum > 0 ? bwNum : undefined;
+      const sleepSafe     = !isNaN(sleepNum) && sleepNum > 0 ? sleepNum : 7;
+      const gymSafe       = gymTypes.length > 0 ? gymTypes : ['Commercial gym'];
 
       console.log('[Onboarding] Step 1 — Saving profile locally...');
 
@@ -769,14 +784,14 @@ export default function OnboardingIntake() {
         units:           liftUnit,
         injuryFlags:     activeInjuries,
         injuryDetails,
-        gymTypes,
-        currentBodyweight: bwNum,
+        gymTypes:        gymSafe,
+        currentBodyweight: bwSafe,
         bw12WeekGoal:    bw12wNum,
         primaryWeaknesses,
         specialtyEquipment: cleanEquip,
         cardioPreferences,
-        sleepHours:      sleepNum,
-        stressLevel,
+        sleepHours:      sleepSafe,
+        stressLevel:     stressLevel || 'moderate',
         occupationType,
         hasCompetition:  !!hasCompetition,
         competitionDate: hasCompetition ? competitionDate : undefined,
@@ -807,12 +822,12 @@ export default function OnboardingIntake() {
         // only to the profile, so the generator saw bare injury names — a "mild,
         // past" issue and a "severe, active" one produced identical programs.
         injuryDetails,
-        gym:                gymTypes,
-        bodyweight:         bwNum,
+        gym:                gymSafe,
+        bodyweight:         bwSafe,
         primaryWeaknesses,
         specialtyEquipment: cleanEquip,
         cardioPreferences,
-        sleepHours:         sleepNum,
+        sleepHours:         sleepSafe,
         stressLevel:        stressLevel || undefined,
         occupationType:     occupationType || undefined,
         competitionDate:    hasCompetition ? competitionDate : undefined,
@@ -2120,7 +2135,7 @@ export default function OnboardingIntake() {
         default: return null;
       }
     }
-    switch (step) {
+    switch (PROGRAM_STEP_IDS[step - 1] ?? step) {
       case 1:  return renderNameStep();
       case 2:  return renderStep1();
       case 3:  return renderStep2();
@@ -2140,7 +2155,7 @@ export default function OnboardingIntake() {
   };
 
   // ── Render ─────────────────────────────────────────────────────────────────
-  const meta       = isFreeMode ? { title: ['Set up your profile', 'Body weight', 'Injuries'][step - 1] || '' } : STEP_META[step - 1];
+  const meta       = isFreeMode ? { title: ['Set up your profile', 'Body weight', 'Injuries'][step - 1] || '' } : STEP_META[(PROGRAM_STEP_IDS[step - 1] ?? step) - 1];
   const isLastStep = step === _totalSteps;
   const active     = canContinue();
 
