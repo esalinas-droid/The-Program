@@ -18,6 +18,8 @@ export interface Entitlement {
   plan: 'free' | 'pro';
   expiresAt: string | null;
   fetchedAt: number;
+  /** Server kill-switch: locks and paywalls show only when true. */
+  enforced?: boolean;
 }
 
 let _mem: Entitlement | null = null;
@@ -37,7 +39,12 @@ export async function getEntitlement(force = false): Promise<Entitlement> {
   }
   try {
     const res = await billingApi.entitlement();
-    const ent: Entitlement = { plan: res.plan, expiresAt: res.expiresAt, fetchedAt: now };
+    const ent: Entitlement = {
+      plan: res.plan,
+      expiresAt: res.expiresAt,
+      fetchedAt: now,
+      enforced: (res as any).enforced === true,
+    };
     _mem = ent;
     AsyncStorage.setItem(CACHE_KEY, JSON.stringify(ent)).catch(() => {});
     return ent;
@@ -54,4 +61,26 @@ export async function hasPro(): Promise<boolean> {
 /** Call after a successful purchase/restore so gates update immediately. */
 export async function refreshEntitlement(): Promise<Entitlement> {
   return getEntitlement(true);
+}
+
+/** The backend answers 402 when a paid feature is tapped by a free account
+ *  (only while billing is enforced). api() folds status into the message. */
+export function isPaymentRequired(err: unknown): boolean {
+  return err instanceof Error && /\berror 402\b/.test(err.message);
+}
+
+const OFFER_SHOWN_KEY = 'paywall_offer_shown_v1';
+
+/** The one unprompted paid offer: after workout 1, once ever. Returns true
+ *  exactly once per account state (free + enforced), marking it shown. */
+export async function shouldOfferPaywallAfterWorkout(): Promise<boolean> {
+  try {
+    const ent = await getEntitlement();
+    if (!ent.enforced || ent.plan === 'pro') return false;
+    if (await AsyncStorage.getItem(OFFER_SHOWN_KEY)) return false;
+    await AsyncStorage.setItem(OFFER_SHOWN_KEY, '1');
+    return true;
+  } catch {
+    return false;
+  }
 }

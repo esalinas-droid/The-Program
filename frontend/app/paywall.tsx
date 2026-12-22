@@ -56,6 +56,17 @@ export default function PaywallScreen() {
 
   const groupLine = GROUP_LINES[params.group ?? ''] ?? GROUP_LINES.default;
 
+  // "Not now" never traps anyone: after the workout-1 offer it lands on
+  // Today (tracking keeps working free); from a locked-feature tap it goes
+  // back to where the user was.
+  const dismiss = () => {
+    if ((params as any).from === 'workout1' || !router.canGoBack()) {
+      router.replace('/(tabs)/today' as any);
+    } else {
+      router.back();
+    }
+  };
+
   useEffect(() => {
     (async () => {
       try {
@@ -83,7 +94,7 @@ export default function PaywallScreen() {
       if (res.ok) {
         await refreshEntitlement();
         Alert.alert('Welcome to Pro', 'Your plan is active.', [
-          { text: 'Start training', onPress: () => router.back() },
+          { text: 'Start training', onPress: dismiss },
         ]);
       } else if (!res.cancelled) {
         Alert.alert('Purchase failed', 'Nothing was charged. Please try again.');
@@ -98,7 +109,7 @@ export default function PaywallScreen() {
     if (ok) {
       await refreshEntitlement();
       Alert.alert('Restored', 'Your plan is active again.', [
-        { text: 'OK', onPress: () => router.back() },
+        { text: 'OK', onPress: dismiss },
       ]);
     } else {
       Alert.alert('Nothing to restore', 'No previous purchase was found for this account.');
@@ -108,7 +119,7 @@ export default function PaywallScreen() {
   return (
     <SafeAreaView style={s.safe} edges={['top']}>
       <ScrollView contentContainerStyle={s.scroll}>
-        <TouchableOpacity testID="paywall-not-now" style={s.closeBtn} onPress={() => router.back()}>
+        <TouchableOpacity testID="paywall-not-now" style={s.closeBtn} onPress={dismiss}>
           <Text style={s.closeText}>Not now</Text>
         </TouchableOpacity>
 

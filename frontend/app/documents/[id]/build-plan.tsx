@@ -32,6 +32,7 @@ import {
   ExtractionConfidence,
 } from '../../../src/utils/api';
 import { getProfile, saveProfile, invalidateTodayScreen } from '../../../src/utils/storage';
+import { isPaymentRequired } from '../../../src/utils/entitlements';
 import { getLocalDateString } from '../../../src/utils/dateHelpers';
 import { setParsedSession } from '../../../src/utils/parsedSessionStore';
 import { StartFromPicker } from '../../../src/components/StartFromPicker';
@@ -184,6 +185,14 @@ export default function BuildPlanScreen() {
         }
       } catch { /* non-critical */ }
     } catch (e: any) {
+      if (isPaymentRequired(e)) {
+        // Free account out of import allowance (only once billing is
+        // enforced): offer Pro / import packs instead of an error wall.
+        setErrorMsg("You've used your free import. Pro includes unlimited imports, or grab an import pack.");
+        setPhase('error');
+        router.push('/paywall' as any);
+        return;
+      }
       setErrorMsg(e?.message ?? 'Extraction failed. Please try again.');
       setPhase('error');
     }

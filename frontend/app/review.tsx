@@ -9,6 +9,7 @@ import * as Haptics from 'expo-haptics';
 import { COLORS, SPACING, FONTS, RADIUS, getSessionStyle } from '../src/constants/theme';
 import { sessionRatingApi } from '../src/utils/api';
 import { sessionDisplayLabel } from '../src/utils/sessionNames';
+import { shouldOfferPaywallAfterWorkout } from '../src/utils/entitlements';
 import AskCoachButton from '../src/components/AskCoachButton';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -342,7 +343,15 @@ export default function ReviewScreen() {
       <Animated.View style={[s.ctaBar, fadeUp(ctaAnim)]}>
         <TouchableOpacity
           style={s.primaryBtn}
-          onPress={() => router.replace('/(tabs)')}
+          onPress={async () => {
+            // The one unprompted paid offer: once, after the first workout's
+            // recap. No-op until the backend enforces billing (launch).
+            if (await shouldOfferPaywallAfterWorkout()) {
+              router.replace({ pathname: '/paywall' as any, params: { from: 'workout1' } });
+              return;
+            }
+            router.replace('/(tabs)');
+          }}
           activeOpacity={0.87}
         >
           <Text style={s.primaryBtnText}>BACK TO DASHBOARD</Text>

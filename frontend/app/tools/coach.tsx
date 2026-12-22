@@ -10,6 +10,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS, SPACING, FONTS, RADIUS } from '../../src/constants/theme';
 import { coachApi, logApi, programApi } from '../../src/utils/api';
 import { getProfile } from '../../src/utils/storage';
+import { isPaymentRequired } from '../../src/utils/entitlements';
 import { getBlock, getPhase } from '../../src/utils/calculations';
 import { getLocalDateString } from '../../src/utils/dateHelpers';
 import { consumeCoachSeed } from '../../src/store/coachSeedStore';
@@ -532,13 +533,24 @@ export default function CoachScreen() {
         programChange: result.program_change || null,
       };
       setMessages(prev => [...prev, assistantMsg]);
-    } catch {
-      setMessages(prev => [...prev, {
-        id: `e-${Date.now()}`, role: 'assistant',
-        content: 'Connection error. Check your network and try again.',
-        sources: [],
-        timestamp: new Date(),
-      }]);
+    } catch (err: any) {
+      if (isPaymentRequired(err)) {
+        // Free account tapped a Pro feature (only once billing is enforced).
+        setMessages(prev => [...prev, {
+          id: `e-${Date.now()}`, role: 'assistant',
+          content: 'Pocket Coach is part of Pro — unlock it to keep chatting.',
+          sources: [],
+          timestamp: new Date(),
+        }]);
+        router.push('/paywall' as any);
+      } else {
+        setMessages(prev => [...prev, {
+          id: `e-${Date.now()}`, role: 'assistant',
+          content: 'Connection error. Check your network and try again.',
+          sources: [],
+          timestamp: new Date(),
+        }]);
+      }
     }
     setLoading(false);
     setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 150);
