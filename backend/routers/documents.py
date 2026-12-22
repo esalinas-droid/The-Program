@@ -568,13 +568,18 @@ async def build_plan_from_document(
     # ── Billing gate (no-op until BILLING_ENFORCE=1) ──────────────────────────
     # Every Build-Plan RUN spends real AI money, so each run consumes the free
     # allowance or a purchased import credit; pro is unlimited.
-    from routers.billing import check_import_allowance, consume_import_allowance
+    from routers.billing import check_import_allowance, consume_import_allowance, record_free_import_cost
     allowance = await check_import_allowance(db, userId)
     if not allowance["allowed"]:
-        raise HTTPException(
-            status_code=402,
-            detail="You've used your free import. Get Pro for unlimited imports, or an import pack.",
-        )
+        if allowance.get("reason") == "free_budget_paused":
+            detail = ("Free imports are paused for the rest of this month. "
+                      "Pro includes 8 imports a month, or grab an import pack.")
+        elif allowance.get("plan") == "pro":
+            detail = ("You've used this month's included imports — they reset on the 1st. "
+                      "Need one now? Import packs top you up anytime.")
+        else:
+            detail = "You've used your free import. Pro includes 8 imports a month, or grab an import pack."
+        raise HTTPException(status_code=402, detail=detail)
 
     # ── Extraction cache ───────────────────────────────────────────────────────
     # Re-running Build Plan on an UNCHANGED document returns the saved result:
@@ -652,6 +657,8 @@ async def build_plan_from_document(
                 skeleton_mode   = True,
             )
             await consume_import_allowance(db, userId)
+            if allowance.get("reason") == "free_allowance":
+                await record_free_import_cost(db, extraction_meta.get("approx_cost_usd", 0))
             active_plan = await db.saved_plans.find_one({"userId": userId, "status": "active"})
             skeleton_response = {
                 "proposedPlan":           None,
@@ -683,6 +690,8 @@ async def build_plan_from_document(
         )
         success = True
         await consume_import_allowance(db, userId)
+        if allowance.get("reason") == "free_allowance":
+            await record_free_import_cost(db, extraction_meta.get("approx_cost_usd", 0))
 
         logger.info(
             "[BUILD PLAN] user=%s doc=%s skeleton=%s phases=%d total_weeks=%d "

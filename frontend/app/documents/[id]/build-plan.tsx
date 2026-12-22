@@ -33,6 +33,7 @@ import {
 } from '../../../src/utils/api';
 import { getProfile, saveProfile, invalidateTodayScreen } from '../../../src/utils/storage';
 import { isPaymentRequired } from '../../../src/utils/entitlements';
+import { billingApi } from '../../../src/utils/api';
 import { getLocalDateString } from '../../../src/utils/dateHelpers';
 import { setParsedSession } from '../../../src/utils/parsedSessionStore';
 import { StartFromPicker } from '../../../src/components/StartFromPicker';
@@ -102,6 +103,8 @@ export default function BuildPlanScreen() {
   const [selectedWeek,   setSelectedWeek]   = useState<number>(1);
   const [isReactivation, setIsReactivation] = useState(false);
   const [smartDefault,   setSmartDefault]   = useState(1);
+  // Heads-up before the last included import (only while billing is enforced)
+  const [lastImportNote, setLastImportNote] = useState(false);
 
   const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -128,6 +131,18 @@ export default function BuildPlanScreen() {
     setSelectedWeek(1);
     setIsReactivation(false);
     setSmartDefault(1);
+    setLastImportNote(false);
+    // Heads-up when this run uses the LAST included import (never a surprise):
+    // pro with 1 left this month, or a free account on its lifetime import.
+    billingApi.entitlement()
+      .then((e: any) => {
+        if (!e?.enforced) return;
+        const lastOne =
+          (e.importReason === 'pro_monthly' && e.importsRemaining === 1) ||
+          (e.importReason === 'free_allowance' && !(e.importCredits > 0));
+        setLastImportNote(!!lastOne);
+      })
+      .catch(() => {});
     try {
       const res = await documentsApi.buildPlan(id);
 
@@ -401,6 +416,17 @@ export default function BuildPlanScreen() {
           <StatChip icon="layers-outline" label="Phases" value={String(phases.length)} />
           <StatChip icon="dumbbell" label="Exercises" value={String(totalExes)} />
         </View>
+
+        {/* ── Last-included-import heads-up (billing enforced only) ── */}
+        {lastImportNote && (
+          <View style={s.lastImportNote}>
+            <MaterialCommunityIcons name="information-outline" size={16} color={COLORS.accent} />
+            <Text style={s.lastImportNoteText}>
+              Heads-up: this used your last included import. Re-running this same
+              file stays free; import packs top you up anytime.
+            </Text>
+          </View>
+        )}
 
         {/* ── Start From picker ── */}
         <StartFromPicker
@@ -705,6 +731,13 @@ const s = StyleSheet.create({
   },
 
   // Stats row
+  lastImportNote: {
+    flexDirection: 'row', alignItems: 'flex-start', gap: 8,
+    backgroundColor: 'rgba(201,168,76,0.08)', borderRadius: RADIUS.md,
+    borderWidth: 1, borderColor: 'rgba(201,168,76,0.25)',
+    padding: 12, marginBottom: SPACING.md,
+  },
+  lastImportNoteText: { flex: 1, fontSize: FONTS.sizes.xs, color: COLORS.text.secondary, lineHeight: 17 },
   statsRow: {
     flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.xl,
   },

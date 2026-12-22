@@ -39,7 +39,7 @@ const GROUP_LINES: Record<string, string> = {
 
 const PRO_FEATURES: Array<{ icon: string; text: string }> = [
   { icon: 'robot', text: 'AI program built for you, week by week' },
-  { icon: 'file-upload-outline', text: "Unlimited coach-file imports — any coach's spreadsheet or doc" },
+  { icon: 'file-upload-outline', text: "8 program imports a month — any coach's spreadsheet or doc, re-runs of the same file always free" },
   { icon: 'chat-processing-outline', text: 'Pocket Coach: ask anything, any time' },
   { icon: 'chart-timeline-variant', text: 'Weekly check-ins, insights and trend reads' },
   { icon: 'battery-heart-variant', text: 'Readiness-based auto-adjustments and deload timing' },

@@ -79,16 +79,21 @@ def billing_enforced() -> bool:
 FREE_LIFETIME_IMPORTS = 1  # the one taster import a free account gets
 
 
+PRO_MONTHLY_IMPORTS_DEFAULT = 8  # Eric's decision (Dec 22): 8/month, no rollover
+
+
 def pro_monthly_import_limit() -> Optional[int]:
-    """Eric's open decision, kept as one setting: unset/empty/0 means pro
-    imports are unlimited; any positive number is a monthly allowance.
-    Changeable on the backend in seconds, no app update."""
+    """Pro plan's monthly import allowance. Default 8 (decided); override
+    with the PRO_MONTHLY_IMPORTS env var — any positive number changes the
+    allowance, "0" means unlimited. No app update needed to change it."""
     raw = os.environ.get("PRO_MONTHLY_IMPORTS", "").strip()
+    if not raw:
+        return PRO_MONTHLY_IMPORTS_DEFAULT
     try:
         n = int(raw)
         return n if n > 0 else None
     except ValueError:
-        return None
+        return PRO_MONTHLY_IMPORTS_DEFAULT
 
 
 def _month_key() -> str:
@@ -100,6 +105,55 @@ def _pro_imports_used_this_month(doc: Optional[dict]) -> int:
     if not doc or doc.get("proImportsMonth") != _month_key():
         return 0  # a new month resets the meter
     return int(doc.get("proImportsUsed") or 0)
+
+
+async def allow_background_ai(db, user_id: str) -> bool:
+    """Background AI (post-workout insight, coach memory notes, weekly
+    review) is Pro-only once billing is enforced: free accounts skip it
+    SILENTLY — no error, no paywall nag, tracking unchanged. This is what
+    makes a large free base unable to run up a monthly AI bill."""
+    if not billing_enforced():
+        return True
+    try:
+        doc = await db.entitlements.find_one({"userId": user_id})
+        return _entitlement_status(doc)["plan"] == "pro"
+    except Exception as e:  # fail open — a lookup hiccup must not kill features
+        logger.warning(f"[Billing] background-AI gate failed open for user={user_id}: {e}")
+        return True
+
+
+def free_ai_budget_usd() -> float:
+    """Global monthly budget for free-tier AI spend (the free lifetime
+    imports). 0/unset = guard off. When the month's free-import cost passes
+    it, new free imports pause until the 1st; Pro and purchased credits are
+    never affected."""
+    try:
+        return max(0.0, float(os.environ.get("FREE_TIER_AI_BUDGET_USD", "").strip() or 0))
+    except ValueError:
+        return 0.0
+
+
+async def free_budget_exceeded(db) -> bool:
+    budget = free_ai_budget_usd()
+    if budget <= 0:
+        return False
+    try:
+        meter = await db.billing_meters.find_one({"month": _month_key()})
+        return float((meter or {}).get("freeImportCostUsd") or 0) >= budget
+    except Exception:
+        return False  # fail open
+
+
+async def record_free_import_cost(db, cost_usd: float) -> None:
+    """Called after a free-allowance extraction, with its real cost."""
+    try:
+        await db.billing_meters.update_one(
+            {"month": _month_key()},
+            {"$inc": {"freeImportCostUsd": float(cost_usd or 0), "freeImportCount": 1}},
+            upsert=True,
+        )
+    except Exception as e:
+        logger.warning(f"[Billing] free-import meter write failed: {e}")
 
 
 async def check_import_allowance(db, user_id: str) -> dict:
@@ -128,6 +182,10 @@ async def check_import_allowance(db, user_id: str) -> dict:
     used = int((doc or {}).get("importsUsed") or 0)
     credits = int((doc or {}).get("importCredits") or 0)
     if used < FREE_LIFETIME_IMPORTS:
+        if await free_budget_exceeded(db):
+            if credits > 0:  # purchased credits always work
+                return {"allowed": True, "reason": "credit", "plan": "free", "remainingCredits": credits}
+            return {"allowed": False, "reason": "free_budget_paused", "plan": "free", "remainingCredits": 0}
         return {"allowed": True, "reason": "free_allowance", "plan": "free", "remainingCredits": credits}
     if credits > 0:
         return {"allowed": True, "reason": "credit", "plan": "free", "remainingCredits": credits}

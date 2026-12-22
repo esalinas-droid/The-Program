@@ -4252,7 +4252,8 @@ async def create_session_rating(body: SessionRatingCreate, userId: str = Depends
     avg_recent_rpe = sum(r.get("rpe", 7) for r in prev_ratings) / len(prev_ratings) if prev_ratings else body.rpe
 
     ai_insight = ""
-    if _openai_client:
+    from routers.billing import allow_background_ai as _allow_bg_ai
+    if _openai_client and await _allow_bg_ai(db, userId):
         try:
             rpe_trend = "up" if body.rpe > avg_recent_rpe + 0.5 else "down" if body.rpe < avg_recent_rpe - 0.5 else "stable"
             ctx = (
@@ -5175,6 +5176,9 @@ async def _update_coach_memory(user_id: str):
     Short conversations that simply end are picked up by the staleness check
     on the user's next chat. Never raises — failures retry on the next call."""
     try:
+        from routers.billing import allow_background_ai as _allow_bg_ai
+        if not await _allow_bg_ai(db, user_id):
+            return
         now = datetime.now(timezone.utc)
         convs = await db.conversations.find({"userId": user_id}).sort("updatedAt", -1).limit(12).to_list(12)
         to_fold = []
@@ -5294,6 +5298,8 @@ class MemoryCorrectionRequest(BaseModel):
 async def correct_coach_memory(body: MemoryCorrectionRequest, userId: str = Depends(get_current_user)):
     """User-submitted correction — folded into memory as AUTHORITATIVE content
     that must override conflicting older facts. Returns the updated summary."""
+    from routers.billing import require_pro as _require_pro
+    await _require_pro(db, userId, "Pocket Coach")
     correction = (body.correction or "").strip()[:500]
     if not correction:
         raise HTTPException(status_code=400, detail="Correction text required.")
@@ -8581,7 +8587,8 @@ async def get_weekly_review(userId: str = Depends(get_current_user)):
 
     # ── AI-generated review ────────────────────────────────────────────────────
     review_data: dict = {}
-    if _openai_client:
+    from routers.billing import allow_background_ai as _allow_bg_ai
+    if _openai_client and await _allow_bg_ai(db, userId):
         try:
             context_lines = [
                 f"Week {current_week} summary ({week_start} → {week_end}):",
