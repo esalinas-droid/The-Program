@@ -85,8 +85,32 @@ export default function PaywallScreen() {
     })();
   }, []);
 
+  // Consumable import packs (5/$4.99, 10/$9.99) live in the same offering;
+  // split them from the subscription cards.
+  const isPack = (p: PaywallPackage) => /import/i.test(p.identifier) || /import/i.test(p.title);
+  const subs = packages.filter(p => !isPack(p));
+  const packs = packages.filter(isPack);
+
+  const handleBuyPack = async (pkg: PaywallPackage) => {
+    if (buying) return;
+    setBuying(true);
+    try {
+      const res = await purchase(pkg);
+      if (res.ok) {
+        await refreshEntitlement();
+        Alert.alert('Imports added', 'Your import pack is ready to use.', [
+          { text: 'OK', onPress: dismiss },
+        ]);
+      } else if (!res.cancelled) {
+        Alert.alert('Purchase failed', 'Nothing was charged. Please try again.');
+      }
+    } finally {
+      setBuying(false);
+    }
+  };
+
   const handleBuy = async () => {
-    const pkg = packages[selected];
+    const pkg = subs[selected];
     if (!pkg || buying) return;
     setBuying(true);
     try {
@@ -140,7 +164,7 @@ export default function PaywallScreen() {
           <ActivityIndicator color={GOLD} style={{ marginVertical: 24 }} />
         ) : available ? (
           <>
-            {packages.map((p, i) => (
+            {subs.map((p, i) => (
               <TouchableOpacity
                 key={p.identifier}
                 style={[s.planCard, i === selected && s.planCardSelected]}
@@ -164,6 +188,26 @@ export default function PaywallScreen() {
               {Platform.OS === 'ios' ? ' Settings → Apple Account → Subscriptions' : ' Google Play → Subscriptions'} at
               least a day before it ends. One free trial per account.
             </Text>
+            {packs.length > 0 && (
+              <View style={s.packSection}>
+                <Text style={s.packHeading}>Just need an import?</Text>
+                <View style={s.packRow}>
+                  {packs.map((p) => (
+                    <TouchableOpacity
+                      key={p.identifier}
+                      style={s.packCard}
+                      onPress={() => handleBuyPack(p)}
+                      disabled={buying}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={s.packTitle}>{p.title}</Text>
+                      <Text style={s.packPrice}>{p.priceString}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <Text style={s.packNote}>One import = one Build Plan run on a document. Packs never expire.</Text>
+              </View>
+            )}
             <TouchableOpacity onPress={handleRestore}>
               <Text style={s.restore}>Restore purchase</Text>
             </TouchableOpacity>
@@ -204,6 +248,13 @@ const s = StyleSheet.create({
   ctaText: { color: '#000', fontSize: FONTS.sizes.base, fontWeight: FONTS.weights.heavy, letterSpacing: 1 },
   fineprint: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, textAlign: 'center', marginTop: 10, lineHeight: 16 },
   restore: { color: COLORS.text.muted, fontSize: FONTS.sizes.sm, textAlign: 'center', marginTop: 14, textDecorationLine: 'underline' },
+  packSection: { marginTop: 22 },
+  packHeading: { color: COLORS.text.secondary, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.bold, textAlign: 'center', marginBottom: 10 },
+  packRow: { flexDirection: 'row', gap: 10 },
+  packCard: { flex: 1, backgroundColor: CARD, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: BORDER, padding: 14, alignItems: 'center' },
+  packTitle: { color: COLORS.text.primary, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.bold, textAlign: 'center' },
+  packPrice: { color: GOLD, fontSize: FONTS.sizes.base, fontWeight: FONTS.weights.heavy, marginTop: 4 },
+  packNote: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, textAlign: 'center', marginTop: 8 },
   unavailable: { flexDirection: 'row', gap: 10, alignItems: 'center', backgroundColor: CARD, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: BORDER, padding: 16 },
   unavailableText: { color: COLORS.text.muted, fontSize: FONTS.sizes.sm, flex: 1, lineHeight: 19 },
 });
