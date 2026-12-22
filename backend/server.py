@@ -4264,7 +4264,7 @@ async def create_session_rating(body: SessionRatingCreate, userId: str = Depends
                 ctx += f" Athlete note: {body.notes}"
 
             raw_insight = await _claude_complete(
-                feature="session_insight", log_user_id=userId,
+                feature="session_insight", log_user_id=userId, light=True,
                 system=(
                     "You are a strength coach. Give 1-2 sentences of post-session insight based on the data. "
                     "Be specific and actionable. Focus on recovery, readiness, or a performance signal. "
@@ -5210,7 +5210,7 @@ async def _update_coach_memory(user_id: str):
         existing = (mem_doc or {}).get("summary") or "(no memory yet)"
 
         new_summary = await _claude_complete(
-            feature="coach_memory", log_user_id=user_id,
+            feature="coach_memory", log_user_id=user_id, light=True,
             system=_MEMORY_SYSTEM_MSG,
             user_text=f"EXISTING MEMORY:\n{existing}\n\nNEW CONVERSATION EXCERPTS:\n{excerpts}",
             max_tokens=1200,
@@ -5301,7 +5301,7 @@ async def correct_coach_memory(body: MemoryCorrectionRequest, userId: str = Depe
     existing = (mem_doc or {}).get("summary") or "(no memory yet)"
     try:
         new_summary = await _claude_complete(
-            feature="coach_memory", log_user_id=userId,
+            feature="coach_memory", log_user_id=userId, light=True,
             system=_MEMORY_SYSTEM_MSG,
             user_text=(
                 f"EXISTING MEMORY:\n{existing}\n\n"
@@ -5341,8 +5341,9 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
         raise HTTPException(status_code=503, detail="Coach service not ready yet")
 
     # Billing gate — no-op until BILLING_ENFORCE=1 (see routers/billing.py)
-    from routers.billing import require_pro
+    from routers.billing import require_pro, check_chat_cap
     await require_pro(db, userId, "Pocket Coach")
+    await check_chat_cap(db, userId)
 
     # ── 0. Trim conversation history early so the truncation flag can be shown
     #      to the model in its system prompt (consistency-rule support).
@@ -8606,7 +8607,7 @@ Write a weekly review as JSON (no markdown):
 }}"""
 
             raw = await _claude_complete(
-                feature="weekly_review", log_user_id=userId,
+                feature="weekly_review", log_user_id=userId, light=True,
                 system="You are an expert strength coach writing weekly training reviews. Be specific, data-driven, and use a direct coaching voice. Return ONLY valid JSON.",
                 user_text=ai_prompt,
                 max_tokens=1500,

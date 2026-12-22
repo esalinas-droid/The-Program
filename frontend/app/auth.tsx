@@ -243,6 +243,9 @@ export default function AuthScreen() {
       const result = await authFetch('/social', {
         provider:  'apple',
         token:     credential.identityToken,
+        // Lets the backend obtain a revocable token, so deleting the account
+        // can also revoke the Apple sign-in (App Store requirement).
+        authorization_code: credential.authorizationCode ?? undefined,
         user_data: {
           name:  { firstName: givenName, lastName: familyName },
           email: credential.email ?? undefined,

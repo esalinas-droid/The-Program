@@ -10,7 +10,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS, SPACING, FONTS, RADIUS } from '../../src/constants/theme';
 import { coachApi, logApi, programApi } from '../../src/utils/api';
 import { getProfile } from '../../src/utils/storage';
-import { isPaymentRequired } from '../../src/utils/entitlements';
+import { isPaymentRequired, isRateLimited, apiErrorDetail } from '../../src/utils/entitlements';
 import { getBlock, getPhase } from '../../src/utils/calculations';
 import { getLocalDateString } from '../../src/utils/dateHelpers';
 import { consumeCoachSeed } from '../../src/store/coachSeedStore';
@@ -543,6 +543,14 @@ export default function CoachScreen() {
           timestamp: new Date(),
         }]);
         router.push('/paywall' as any);
+      } else if (isRateLimited(err)) {
+        // Fair-use chat cap (only once billing is enforced).
+        setMessages(prev => [...prev, {
+          id: `e-${Date.now()}`, role: 'assistant',
+          content: apiErrorDetail(err) ?? "That's today's coach chat limit — rest up, I'm back tomorrow.",
+          sources: [],
+          timestamp: new Date(),
+        }]);
       } else {
         setMessages(prev => [...prev, {
           id: `e-${Date.now()}`, role: 'assistant',
@@ -565,7 +573,12 @@ export default function CoachScreen() {
       >
         {/* ── Header ── */}
         <View style={s.header}>
-          <TouchableOpacity testID="coach-back-btn" onPress={() => router.back()} style={s.iconBtn}>
+          <TouchableOpacity
+            testID="coach-back-btn"
+            // As a tab there may be no history to pop; land on Home instead.
+            onPress={() => (router.canGoBack() ? router.back() : router.push('/(tabs)'))}
+            style={s.iconBtn}
+          >
             <MaterialCommunityIcons name="arrow-left" size={24} color={COLORS.text.secondary} />
           </TouchableOpacity>
 

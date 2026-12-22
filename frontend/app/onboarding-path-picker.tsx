@@ -102,7 +102,7 @@ export default function OnboardingPathPicker() {
         {/* ── Cards ──────────────────────────────────────────────────────── */}
         <View style={s.cards}>
 
-          {/* CARD 1 — Build me a program */}
+          {/* CARD 1 — Build my program and coach me */}
           <TouchableOpacity style={s.card} onPress={handleBuild} activeOpacity={0.82}>
             <View style={s.cardLeft}>
               <View style={[s.iconWrap, { backgroundColor: 'rgba(201,168,76,0.12)' }]}>

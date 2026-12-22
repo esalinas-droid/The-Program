@@ -47,6 +47,81 @@ ADMIN_API_SECRET = os.environ.get("ADMIN_API_SECRET")
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
 FACEBOOK_APP_ID  = os.environ.get("FACEBOOK_APP_ID", "")
 
+# Sign in with Apple server credentials — needed only for token revocation on
+# account deletion (an App Store requirement). Until all four are configured,
+# exchange/revocation are silent no-ops and sign-in itself is unaffected.
+APPLE_TEAM_ID     = os.environ.get("APPLE_TEAM_ID", "")
+APPLE_KEY_ID      = os.environ.get("APPLE_KEY_ID", "")
+APPLE_PRIVATE_KEY = os.environ.get("APPLE_PRIVATE_KEY", "")  # contents of the .p8 file
+APPLE_CLIENT_ID   = os.environ.get("APPLE_CLIENT_ID", "com.theprogramapp.ai")
+
+
+def _apple_server_configured() -> bool:
+    return bool(APPLE_TEAM_ID and APPLE_KEY_ID and APPLE_PRIVATE_KEY)
+
+
+def _apple_client_secret() -> str:
+    """ES256 client-secret JWT, as Apple's token/revoke endpoints require."""
+    now = int(datetime.now(timezone.utc).timestamp())
+    return jwt.encode(
+        {"iss": APPLE_TEAM_ID, "iat": now, "exp": now + 600,
+         "aud": "https://appleid.apple.com", "sub": APPLE_CLIENT_ID},
+        APPLE_PRIVATE_KEY.replace("\\n", "\n"),
+        algorithm="ES256",
+        headers={"kid": APPLE_KEY_ID},
+    )
+
+
+async def _apple_store_refresh_token(user_id: str, authorization_code: str) -> None:
+    """
+    Exchange the one-shot authorization code (valid ~5 min) for a refresh
+    token and keep it on the user, so the account-deletion endpoint can
+    revoke the Apple sign-in as Apple requires. Best-effort: any failure is
+    logged and ignored — sign-in must never break because of this.
+    """
+    if not _apple_server_configured():
+        return
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                "https://appleid.apple.com/auth/token",
+                data={
+                    "client_id": APPLE_CLIENT_ID,
+                    "client_secret": _apple_client_secret(),
+                    "code": authorization_code,
+                    "grant_type": "authorization_code",
+                },
+            )
+        refresh = resp.json().get("refresh_token") if resp.status_code == 200 else None
+        if refresh:
+            await db.users.update_one(
+                {"userId": user_id}, {"$set": {"appleRefreshToken": refresh}}
+            )
+        else:
+            logger.warning(f"Apple code exchange failed ({resp.status_code}) for userId={user_id}")
+    except Exception as e:
+        logger.warning(f"Apple code exchange error for userId={user_id}: {e}")
+
+
+async def _apple_revoke_refresh_token(refresh_token: str) -> None:
+    """Revoke the stored Apple refresh token. Best-effort."""
+    if not _apple_server_configured():
+        return
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                "https://appleid.apple.com/auth/revoke",
+                data={
+                    "client_id": APPLE_CLIENT_ID,
+                    "client_secret": _apple_client_secret(),
+                    "token": refresh_token,
+                    "token_type_hint": "refresh_token",
+                },
+            )
+        logger.info(f"Apple token revocation returned {resp.status_code}")
+    except Exception as e:
+        logger.warning(f"Apple token revocation error: {e}")
+
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -269,6 +344,7 @@ class SocialAuthRequest(BaseModel):
     provider: str          # "google" | "apple" | "facebook"
     token: str             # ID token / access token from provider
     user_data: Optional[dict] = None  # Apple passes extra user info on first login
+    authorization_code: Optional[str] = None  # Apple: enables revocation on account delete
 
 
 class PushTokenRequest(BaseModel):
@@ -512,6 +588,12 @@ async def social_auth(body: SocialAuthRequest):
             {"$set": {"lastLoginDate": datetime.now(timezone.utc).isoformat()}},
         )
 
+    # Apple requires revoking sign-in tokens when the account is deleted; the
+    # revocable refresh token only exists if we exchange the authorization
+    # code now, while it is still valid.
+    if provider == "apple" and body.authorization_code:
+        await _apple_store_refresh_token(user["userId"], body.authorization_code)
+
     token = create_jwt(user["userId"], email, name, role=user.get("role", "athlete"))
     return _user_response(user, token)
 
@@ -609,6 +691,9 @@ async def delete_account(authorization: Optional[str] = Header(None)):
     # inventory lives in user_collections.py (shared with the data export) so
     # the purge and export lists can never drift apart again.
     user = await db.users.find_one({"userId": user_id}) or {}
+    # Apple compliance: revoke the Sign in with Apple session before the purge.
+    if user.get("appleRefreshToken"):
+        await _apple_revoke_refresh_token(user["appleRefreshToken"])
     for coll in USER_COLLECTIONS:
         await db[coll].delete_many({"userId": user_id})
     # password_resets is keyed by email, not userId — purge it explicitly.

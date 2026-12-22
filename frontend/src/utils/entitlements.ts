@@ -69,6 +69,24 @@ export function isPaymentRequired(err: unknown): boolean {
   return err instanceof Error && /\berror 402\b/.test(err.message);
 }
 
+/** Backend fair-use caps answer 429 (e.g. the coach chat daily limit). */
+export function isRateLimited(err: unknown): boolean {
+  return err instanceof Error && /\berror 429\b/.test(err.message);
+}
+
+/** The backend's human-readable `detail` from an api() error, if present. */
+export function apiErrorDetail(err: unknown): string | null {
+  if (!(err instanceof Error)) return null;
+  const m = err.message.match(/error \d+: ([\s\S]*)$/);
+  if (!m) return null;
+  try {
+    const parsed = JSON.parse(m[1]);
+    return typeof parsed?.detail === 'string' ? parsed.detail : null;
+  } catch {
+    return null;
+  }
+}
+
 const OFFER_SHOWN_KEY = 'paywall_offer_shown_v1';
 
 /** The one unprompted paid offer: after workout 1, once ever. Returns true

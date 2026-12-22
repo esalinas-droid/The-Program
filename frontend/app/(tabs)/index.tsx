@@ -512,7 +512,19 @@ export default function Dashboard() {
             onPress={() => router.push('/settings')}
             style={s.settingsBtn}
           >
-            <MaterialCommunityIcons name="cog-outline" size={26} color={COLORS.text.secondary} />
+            {(() => {
+              const nm = (profile?.name || authUserName || '').trim();
+              const initials = nm
+                ? nm.split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase()
+                : null;
+              return initials ? (
+                <View style={s.avatarCircle}>
+                  <Text style={s.avatarText}>{initials}</Text>
+                </View>
+              ) : (
+                <MaterialCommunityIcons name="cog-outline" size={26} color={COLORS.text.secondary} />
+              );
+            })()}
           </TouchableOpacity>
         </View>
 
@@ -935,6 +947,13 @@ const s = StyleSheet.create({
   greeting:     { fontSize: FONTS.sizes.xxl + 2, fontWeight: FONTS.weights.heavy, color: COLORS.text.primary, lineHeight: 32 },
   date:         { fontSize: FONTS.sizes.sm, color: COLORS.text.muted, marginTop: 3 },
   settingsBtn:  { padding: 4, marginTop: 2 },
+  avatarCircle: {
+    width: 34, height: 34, borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  avatarText: { color: COLORS.text.primary, fontSize: 13, fontWeight: '700', letterSpacing: 0.5 },
 
   // Competition slim banner (above header)
   compSlimBanner: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: SPACING.lg, paddingVertical: 8, backgroundColor: COLORS.surface, borderBottomWidth: 1, borderBottomColor: COLORS.border, gap: SPACING.xs },

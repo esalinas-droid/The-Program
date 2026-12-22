@@ -576,6 +576,36 @@ async def build_plan_from_document(
             detail="You've used your free import. Get Pro for unlimited imports, or an import pack.",
         )
 
+    # ── Extraction cache ───────────────────────────────────────────────────────
+    # Re-running Build Plan on an UNCHANGED document returns the saved result:
+    # instant for the user, free for the business, and it does not consume an
+    # import allowance. A changed document hashes differently and runs fresh.
+    import hashlib
+    content_hash = hashlib.sha256(parsed_text.encode("utf-8")).hexdigest()
+    cached = await db.extraction_cache.find_one({"userId": userId, "contentHash": content_hash})
+    if cached and cached.get("response"):
+        response = dict(cached["response"])
+        response["documentId"] = doc_id
+        response["cached"] = True
+        response["approxCostUsd"] = 0
+        active_plan = await db.saved_plans.find_one({"userId": userId, "status": "active"})
+        response["user_has_active_program"] = bool(active_plan)
+        logger.info("[BUILD PLAN] user=%s doc=%s served from extraction cache (hash=%s)",
+                    userId, doc_id, content_hash[:12])
+        return response
+
+    async def _cache_extraction(response: dict) -> None:
+        """Best-effort save; a cache failure must never fail the import."""
+        try:
+            await db.extraction_cache.update_one(
+                {"userId": userId, "contentHash": content_hash},
+                {"$set": {"response": response, "documentId": doc_id,
+                          "createdAt": datetime.now(timezone.utc).isoformat()}},
+                upsert=True,
+            )
+        except Exception as cache_exc:
+            logger.warning("[BUILD PLAN] extraction cache write failed: %s", cache_exc)
+
     # ── Load user profile + PRs ───────────────────────────────────────────────
     profile_doc = await db.profile.find_one({"userId": userId}) or {}
     prs_cursor  = db.prs.find({"userId": userId}).sort("date", -1).limit(10)
@@ -623,7 +653,7 @@ async def build_plan_from_document(
             )
             await consume_import_allowance(db, userId)
             active_plan = await db.saved_plans.find_one({"userId": userId, "status": "active"})
-            return {
+            skeleton_response = {
                 "proposedPlan":           None,
                 "confidence":             confidence,
                 "documentId":             doc_id,
@@ -641,6 +671,8 @@ async def build_plan_from_document(
                 "approxCostUsd":          extraction_meta.get("approx_cost_usd", 0),
                 "latencySeconds":         extraction_meta.get("latency_seconds", 0),
             }
+            await _cache_extraction(skeleton_response)
+            return skeleton_response
 
         # Build the full AnnualPlan from the extracted structure
         plan_dict = build_annual_plan(
@@ -711,7 +743,7 @@ async def build_plan_from_document(
 
     active_plan = await db.saved_plans.find_one({"userId": userId, "status": "active"})
 
-    return {
+    full_response = {
         "proposedPlan":             plan_dict,
         "confidence":               confidence,
         "documentId":               doc_id,
@@ -723,6 +755,8 @@ async def build_plan_from_document(
         "approxCostUsd":            extraction_meta.get("approx_cost_usd", 0),
         "latencySeconds":           extraction_meta.get("latency_seconds", 0),
     }
+    await _cache_extraction(full_response)
+    return full_response
 
 
 class ActivatePlanBody(BaseModel):

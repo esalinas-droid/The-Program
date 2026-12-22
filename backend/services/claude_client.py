@@ -15,9 +15,22 @@ import anthropic
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
 
+# Cheaper model for low-stakes background jobs (post-session insight sentences,
+# coach memory notes, weekly review JSON). Headline features — coach chat and
+# document extraction — stay on the main model. Set CLAUDE_LIGHT_MODEL="" to
+# send everything to the main model again (instant rollback, no deploy).
+DEFAULT_LIGHT_MODEL = "claude-haiku-5-5"
+
 
 def get_model() -> str:
     return os.environ.get("CLAUDE_MODEL", "").strip() or DEFAULT_MODEL
+
+
+def get_light_model() -> str:
+    env = os.environ.get("CLAUDE_LIGHT_MODEL")
+    if env is not None:  # set-but-empty means "no light model"
+        return env.strip() or get_model()
+    return DEFAULT_LIGHT_MODEL
 
 
 _client: Optional[anthropic.AsyncAnthropic] = None
@@ -76,12 +89,25 @@ def friendly_llm_error(exc: Exception) -> str:
     return FRIENDLY_LLM_ERROR
 
 
-# Claude Sonnet pricing (matches plan_extractor._approx_cost): $/1M tokens.
-_INPUT_USD_PER_MTOK = 3.0
-_OUTPUT_USD_PER_MTOK = 15.0
+# $/1M tokens per model family (Sonnet matches plan_extractor._approx_cost;
+# Haiku is an estimate — real spend comes from the provider bill either way,
+# and llm_calls logs tokens so costs can be recomputed at true prices).
+_MODEL_PRICES = {
+    "sonnet": (3.0, 15.0),
+    "haiku": (1.0, 5.0),
+    "opus": (15.0, 75.0),
+}
+_DEFAULT_PRICES = (3.0, 15.0)
 
 
-async def _log_llm_call(feature: str, user_id: Optional[str], usage, latency_s: float) -> None:
+def _prices_for(model: str):
+    for family, prices in _MODEL_PRICES.items():
+        if family in model:
+            return prices
+    return _DEFAULT_PRICES
+
+
+async def _log_llm_call(feature: str, user_id: Optional[str], usage, latency_s: float, model: str) -> None:
     """Record real token usage + cost in Mongo `llm_calls` so pricing can use
     measured numbers (imports already log to llm_extractions; this covers
     coach chat, insights, summaries and the rest). Never raises and never
@@ -89,7 +115,8 @@ async def _log_llm_call(feature: str, user_id: Optional[str], usage, latency_s: 
     try:
         in_tok = int(getattr(usage, "input_tokens", 0) or 0)
         out_tok = int(getattr(usage, "output_tokens", 0) or 0)
-        cost = round((in_tok * _INPUT_USD_PER_MTOK + out_tok * _OUTPUT_USD_PER_MTOK) / 1_000_000, 6)
+        in_price, out_price = _prices_for(model)
+        cost = round((in_tok * in_price + out_tok * out_price) / 1_000_000, 6)
         from datetime import datetime, timezone
         import server  # lazy — server imports this module at startup
         await server.db.llm_calls.insert_one({
@@ -99,7 +126,7 @@ async def _log_llm_call(feature: str, user_id: Optional[str], usage, latency_s: 
             "outputTokens": out_tok,
             "approx_cost_usd": cost,
             "latency_seconds": round(latency_s, 2),
-            "model": get_model(),
+            "model": model,
             "createdAt": datetime.now(timezone.utc).isoformat(),
         })
     except Exception:
@@ -116,6 +143,7 @@ async def claude_complete(
     fail_on_truncation: bool = False,
     feature: str = "other",
     log_user_id: Optional[str] = None,
+    light: bool = False,
 ) -> str:
     """One-shot Claude completion; returns the response text.
 
@@ -154,15 +182,16 @@ async def claude_complete(
     else:
         messages.append({"role": "user", "content": user_text})
 
+    model = get_light_model() if light else get_model()
     import time as _time
     _t0 = _time.monotonic()
     resp = await _get_client().messages.create(
-        model=get_model(),
+        model=model,
         max_tokens=max_tokens,
         system=system,
         messages=messages,
     )
-    await _log_llm_call(feature, log_user_id, getattr(resp, "usage", None), _time.monotonic() - _t0)
+    await _log_llm_call(feature, log_user_id, getattr(resp, "usage", None), _time.monotonic() - _t0, model)
     if fail_on_truncation and getattr(resp, "stop_reason", None) == "max_tokens":
         raise ClaudeTruncated(
             f"Response hit the max_tokens={max_tokens} cap; output is incomplete."

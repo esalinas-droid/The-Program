@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView,
   Alert, Switch, ActivityIndicator, TextInput, Modal, Platform,
-  KeyboardAvoidingView, Image,
+  KeyboardAvoidingView, Image, Linking,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -1295,6 +1295,36 @@ export default function SettingsScreen() {
           </>
         )}
 
+        {/* ── About & legal (App Store requires reachable Terms/Privacy) ── */}
+        <SectionHeader title="ABOUT & LEGAL" />
+        <View style={s.card}>
+          {([
+            ['file-document-outline', 'Terms of Use', 'https://theprogramapp.com/terms'],
+            ['shield-lock-outline', 'Privacy Policy', 'https://theprogramapp.com/privacy'],
+            ['help-circle-outline', 'Support', 'https://theprogramapp.com/support'],
+          ] as const).map(([icon, label, url]) => (
+            <TouchableOpacity
+              key={label}
+              style={s.accountRow}
+              onPress={() => Linking.openURL(url).catch(() => {})}
+              activeOpacity={0.7}
+            >
+              <View style={[s.accountIconWrap, { backgroundColor: 'rgba(120,120,140,0.12)' }]}>
+                <MaterialCommunityIcons name={icon} size={16} color={COLORS.text.secondary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={s.accountRowLabel}>{label}</Text>
+              </View>
+              <MaterialCommunityIcons name="open-in-new" size={16} color={COLORS.text.muted} />
+            </TouchableOpacity>
+          ))}
+          <Text style={s.legalNote}>
+            The Program provides training guidance, not medical advice. Consult a
+            healthcare professional before starting any exercise program or when
+            training with an injury.
+          </Text>
+        </View>
+
         {/* App version footer */}
         <View style={s.appVersionRow}>
           <Image
@@ -1926,6 +1956,7 @@ const s = StyleSheet.create({
   accountRow:      { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, paddingVertical: SPACING.sm },
   accountIconWrap: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },
   accountRowLabel: { fontSize: 14, fontWeight: '600' as any, color: COLORS.text.primary, marginBottom: 2 },
+  legalNote: { fontSize: 12, color: COLORS.text.muted, lineHeight: 17, paddingHorizontal: 14, paddingBottom: 12, paddingTop: 4 },
   accountRowDesc:  { fontSize: FONTS.sizes.xs, color: '#888' },
   signOutText:     { fontSize: 14, fontWeight: '600' as any, color: '#EF5350', flex: 1 },
 
