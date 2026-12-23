@@ -234,6 +234,12 @@ function DayCard({
       <Text style={[s.sessionLbl, { color: isActive ? statusColor : (isSwapDestination ? '#444' : '#333') }]}>
         {isActive ? day.sessionLabel : 'REST'}
       </Text>
+      {/* Rest days are tappable outside move mode: quick-log an extra workout */}
+      {!isActive && !swapMode && (
+        <View style={{ position: 'absolute', top: 4, right: 6 }}>
+          <MaterialCommunityIcons name="plus" size={12} color={GOLD + '99'} />
+        </View>
+      )}
       {/* Part 1B: colored bottom bar instead of dot */}
       {day.status !== 'rest' && (
         <View style={{
@@ -1195,7 +1201,15 @@ export default function ScheduleScreen() {
 
   // ── Move session logic (IMP 1) ───────────────────────────────────────────────
   const handleDayPress = (day: WeekDay) => {
-    if (!swapMode) return;
+    if (!swapMode) {
+      // Extra workout (Eric, Dec 23): a day with nothing programmed opens the
+      // quick logger for THAT date. The log saves as a tracker-style entry,
+      // so the program itself is never modified.
+      if (day.status === 'rest') {
+        router.push({ pathname: '/tracker-session', params: { date: day.date } } as any);
+      }
+      return;
+    }
     if (!firstSwap) {
       // Source must be a training day (something to move)
       if (day.status === 'rest') return;

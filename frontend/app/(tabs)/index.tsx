@@ -620,6 +620,17 @@ export default function Dashboard() {
               <Text style={s.restDayText}>
                 The work you put in this week is consolidating right now. Eat well, sleep more, and come back ready.
               </Text>
+              {/* Extra workout (Eric, Dec 23): training anyway? Quick-log it —
+                  saved as its own entry, the program stays untouched. */}
+              <TouchableOpacity
+                testID="extra-workout-btn"
+                style={s.extraWorkoutBtn}
+                onPress={() => router.push('/tracker-session' as any)}
+                activeOpacity={0.8}
+              >
+                <MaterialCommunityIcons name="plus" size={14} color={COLORS.accent} />
+                <Text style={s.extraWorkoutText}>LOG AN EXTRA WORKOUT</Text>
+              </TouchableOpacity>
             </View>
           </View>
 
@@ -1067,6 +1078,8 @@ const s = StyleSheet.create({
   restDayIcon:  { width: 52, height: 52, borderRadius: 26, backgroundColor: COLORS.surfaceHighlight, justifyContent: 'center', alignItems: 'center' },
   restDayTitle: { fontSize: FONTS.sizes.lg, fontWeight: FONTS.weights.heavy, color: COLORS.text.primary, marginBottom: 4 },
   restDayText:  { fontSize: FONTS.sizes.sm, color: COLORS.text.secondary, lineHeight: 20 },
+  extraWorkoutBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start', marginTop: 10, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: COLORS.accent + '55' },
+  extraWorkoutText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.8, color: COLORS.accent },
 
   // Coach card — gold border + expandable
   coachCard:       { marginHorizontal: SPACING.lg, marginBottom: SPACING.md, backgroundColor: COLORS.surface, borderRadius: RADIUS.xl, padding: SPACING.lg, borderWidth: 1.5, borderColor: COLORS.accent },
