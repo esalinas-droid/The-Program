@@ -185,13 +185,14 @@ function WeekRing({ completed, total }: { completed: number; total: number }) {
 
 // ── DayCard (Part 1B) ─────────────────────────────────────────────────────────
 function DayCard({
-  day, onPress, swapMode, isFirstSwap, isSecondSwap,
+  day, onPress, swapMode, isFirstSwap, isSecondSwap, hasExtra,
 }: {
   day: WeekDay;
   onPress: () => void;
   swapMode: boolean;
   isFirstSwap: boolean;
   isSecondSwap: boolean;
+  hasExtra?: boolean;
 }) {
   const statusColor =
     day.status === 'completed' ? RED :
@@ -231,14 +232,22 @@ function DayCard({
       <Text style={[s.dayNum, { color: isSwapDestination && !isActive ? '#555' : (isActive ? COLORS.text.primary : '#333') }]}>
         {day.dayNum}
       </Text>
-      <Text style={[s.sessionLbl, { color: isActive ? statusColor : (isSwapDestination ? '#444' : '#333') }]}>
-        {isActive ? day.sessionLabel : 'REST'}
+      <Text style={[s.sessionLbl, { color: isActive ? statusColor : (hasExtra ? GOLD : (isSwapDestination ? '#444' : '#333')) }]}>
+        {isActive ? day.sessionLabel : (hasExtra ? 'EXTRA' : 'REST')}
       </Text>
-      {/* Rest days are tappable outside move mode: quick-log an extra workout */}
-      {!isActive && !swapMode && (
+      {/* Rest days are tappable outside move mode: quick-log an extra workout,
+          or reopen the one already logged (gold EXTRA label) */}
+      {!isActive && !swapMode && !hasExtra && (
         <View style={{ position: 'absolute', top: 4, right: 6 }}>
           <MaterialCommunityIcons name="plus" size={12} color={GOLD + '99'} />
         </View>
+      )}
+      {!isActive && hasExtra && (
+        <View style={{
+          position: 'absolute', bottom: 0, left: 0, right: 0, height: 3,
+          backgroundColor: GOLD + '70',
+          borderBottomLeftRadius: 10, borderBottomRightRadius: 10,
+        }} />
       )}
       {/* Part 1B: colored bottom bar instead of dot */}
       {day.status !== 'rest' && (
@@ -938,6 +947,8 @@ export default function ScheduleScreen() {
 
   const [loading,      setLoading]      = useState(true);
   const [weekDays,     setWeekDays]     = useState<WeekDay[]>([]);
+  // Extra workouts (week-0 quick-logger entries) by date, for badges + tap-through
+  const [extraByDate,  setExtraByDate]  = useState<Record<string, any[]>>({});
   const [sessions,     setSessions]     = useState<SessionCard[]>([]);
   const [weekStats,    setWeekStats]    = useState<WeekStats>({ sessionsCompleted: 0, totalPlanned: 0, volume: 0, avgEffort: 0 });
   const [weekInfo,     setWeekInfo]     = useState({ weekNumber: 1, phaseName: '', blockName: '' });
@@ -1082,11 +1093,20 @@ export default function ScheduleScreen() {
       // returned early above), so week-0 tracker logs are excluded — a couple
       // of tracker sets must not mark a program day as completed.
       const logsByDate: Record<string, any[]> = {};
+      // Week-0 entries are EXTRA workouts (the quick logger). They never mark
+      // a program day completed, but they must stay visible: the week strip
+      // badges them and tapping the day reopens them for review/edit.
+      const extraLogs: Record<string, any[]> = {};
       for (const lg of allLogs) {
-        if ((lg.week ?? 1) === 0) continue;
+        if ((lg.week ?? 1) === 0) {
+          if (!extraLogs[lg.date]) extraLogs[lg.date] = [];
+          extraLogs[lg.date].push(lg);
+          continue;
+        }
         if (!logsByDate[lg.date]) logsByDate[lg.date] = [];
         logsByDate[lg.date].push(lg);
       }
+      setExtraByDate(extraLogs);
 
       // Build set of session types actually logged this week — for loose matching.
       // Handles the case where a user trains Heavy Lower on Wed instead of the
@@ -1204,9 +1224,19 @@ export default function ScheduleScreen() {
     if (!swapMode) {
       // Extra workout (Eric, Dec 23): a day with nothing programmed opens the
       // quick logger for THAT date. The log saves as a tracker-style entry,
-      // so the program itself is never modified.
+      // so the program itself is never modified. A day that already holds an
+      // extra workout opens it for review/edit instead of a blank session.
       if (day.status === 'rest') {
-        router.push({ pathname: '/tracker-session', params: { date: day.date } } as any);
+        const extras = extraByDate[day.date] || [];
+        const logIds = extras.map((l: any) => l._id || l.id).filter(Boolean);
+        if (logIds.length > 0) {
+          router.push({
+            pathname: '/tracker-review',
+            params: { editingLogIds: JSON.stringify(logIds) },
+          } as any);
+        } else {
+          router.push({ pathname: '/tracker-session', params: { date: day.date } } as any);
+        }
       }
       return;
     }
@@ -1481,6 +1511,7 @@ export default function ScheduleScreen() {
                   swapMode={swapMode}
                   isFirstSwap={firstSwap?.date === day.date}
                   isSecondSwap={false}
+                  hasExtra={(extraByDate[day.date]?.length ?? 0) > 0}
                 />
               ))}
             </View>
