@@ -598,7 +598,7 @@ export default function Dashboard() {
                     <MaterialCommunityIcons name="lock-outline" size={14} color={COLORS.text.muted} />
                   </View>
                 ))}
-                <Text style={s.proLockHint}>FIRST WEEK $0.99</Text>
+                <Text style={s.proLockHint}>FIRST MONTH $0.99</Text>
                 <TouchableOpacity
                   testID="see-sample-link"
                   onPress={() => router.push('/sample-program' as any)}

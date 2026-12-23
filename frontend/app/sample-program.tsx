@@ -120,7 +120,7 @@ export default function SampleProgramScreen() {
         >
           <Text style={s.ctaText}>DO THIS WITH YOUR OWN PROGRAM</Text>
         </TouchableOpacity>
-        <Text style={s.ctaNote}>First week $0.99 · your file, your numbers, your coach</Text>
+        <Text style={s.ctaNote}>First month $0.99 · your file, your numbers, your coach</Text>
       </ScrollView>
     </SafeAreaView>
   );

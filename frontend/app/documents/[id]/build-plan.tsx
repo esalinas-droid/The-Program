@@ -204,7 +204,7 @@ export default function BuildPlanScreen() {
       if (isPaymentRequired(e)) {
         // Out of import allowance (only once billing is enforced): show the
         // server's reason-specific message, then the paywall.
-        setErrorMsg(apiErrorDetail(e) ?? 'Importing a program is part of Pro — your first week is $0.99. Or grab an import pack.');
+        setErrorMsg(apiErrorDetail(e) ?? 'Importing a program is part of Pro — your first month is $0.99. Or grab an import pack.');
         setPhase('error');
         router.push('/paywall' as any);
         return;

@@ -181,12 +181,13 @@ export default function PaywallScreen() {
               </TouchableOpacity>
             ))}
             <TouchableOpacity testID="paywall-buy" style={s.cta} onPress={handleBuy} disabled={buying} activeOpacity={0.85}>
-              {buying ? <ActivityIndicator color="#000" /> : <Text style={s.ctaText}>START — FIRST WEEK $0.99</Text>}
+              {buying ? <ActivityIndicator color="#000" /> : <Text style={s.ctaText}>START — FIRST MONTH $0.99</Text>}
             </TouchableOpacity>
             <Text style={s.fineprint}>
-              $0.99 for your first week, then the plan price unless you cancel in
+              $0.99 for your first month (includes 2 program imports and daily coach chat),
+              then $12.99/month unless you cancel in
               {Platform.OS === 'ios' ? ' Settings → Apple Account → Subscriptions' : ' Google Play → Subscriptions'} at
-              least a day before it ends. One introductory week per account.
+              least a day before it ends. One introductory month per account.
             </Text>
             <TouchableOpacity onPress={() => router.push('/sample-program' as any)}>
               <Text style={s.restore}>See a sample program first</Text>
