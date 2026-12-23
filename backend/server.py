@@ -2882,6 +2882,15 @@ async def tracker_commit_set(
         # Normalize kg → lbs like every other write path, instead of scoring a
         # 100 kg set as a 100 lb one.
         doc["e1rm"]   = _e1rm_or_zero(w, r, body.weightUnit or "lbs")
+        # Time-boxed conditioning types carry their time (FOR TIME: result
+        # time; AMRAP/EMOM: the window in minutes). Stored in seconds like
+        # the timed path; previously dropped, so the time never saved.
+        if pt != "weighted" and body.duration:
+            dur = body.duration or 0.0
+            if (body.durationUnit or "min") == "min":
+                dur *= 60
+            doc["duration"] = dur
+            doc["unit"]     = body.durationUnit or "min"
     elif pt == "timed":
         dur = body.duration or 0.0
         if body.durationUnit == "min":
