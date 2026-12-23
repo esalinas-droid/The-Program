@@ -148,6 +148,7 @@ export default function Dashboard() {
   // will actually see when they open Today.
   const [effectiveExercises, setEffectiveExercises] = useState<any[] | null>(null);
   const [weekStats, setWeekStats] = useState<WeekStats | null>(null);
+  const [extraToday, setExtraToday] = useState<any[]>([]);
   const [yearPlan, setYearPlan] = useState<any>(null);
   const [bests, setBests]               = useState<any>(null);
   const [featuredLifts, setFeaturedLifts] = useState<any[]>([]);
@@ -294,6 +295,15 @@ export default function Dashboard() {
       setWeekStats(stats);
       setBests(bestsData);
     } catch {}
+
+    // Extra workouts (week-0 quick-logger entries) logged for TODAY — shown as
+    // one small line under the session card; purely additive, non-critical.
+    try {
+      const todayStr = getLocalDateString();
+      const resp: any = await logApi.listWithLimit({ startDate: todayStr, endDate: todayStr });
+      const all: any[] = Array.isArray(resp) ? resp : (resp?.logs || []);
+      setExtraToday(all.filter((l: any) => (l.week ?? 1) === 0));
+    } catch { setExtraToday([]); }
 
     // Fetch featured lifts (non-critical)
     try {
@@ -766,6 +776,27 @@ export default function Dashboard() {
           ))
         )}
 
+        {/* Extra workout logged today (week-0 quick-logger entries): one small
+            line, whatever state the session card is in. Tapping opens the saved
+            entries. Purely additive — the card above is untouched. */}
+        {extraToday.length > 0 && (
+          <TouchableOpacity
+            testID="extra-logged-line"
+            style={s.extraLoggedRow}
+            activeOpacity={0.75}
+            onPress={() => {
+              const ids = extraToday.map((l: any) => l._id || l.id).filter(Boolean);
+              if (ids.length) router.push({ pathname: '/tracker-review', params: { editingLogIds: JSON.stringify(ids) } } as any);
+            }}
+          >
+            <MaterialCommunityIcons name="check-circle" size={13} color={COLORS.accent} />
+            <Text style={s.extraLoggedText}>
+              Extra workout logged today · {[...new Set(extraToday.map((l: any) => l.exercise).filter(Boolean))].length} exercise(s)
+            </Text>
+            <MaterialCommunityIcons name="chevron-right" size={15} color={COLORS.text.muted} />
+          </TouchableOpacity>
+        )}
+
         {/* Badges, the weekly quest, the leaderboard preview and the group invite
             prompt used to stack here as four more cards, and the streak had a
             full-width card of its own. All of them are reachable from the Track
@@ -1080,6 +1111,8 @@ const s = StyleSheet.create({
   restDayText:  { fontSize: FONTS.sizes.sm, color: COLORS.text.secondary, lineHeight: 20 },
   extraWorkoutBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start', marginTop: 10, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: COLORS.accent + '55' },
   extraWorkoutText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.8, color: COLORS.accent },
+  extraLoggedRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginHorizontal: SPACING.lg, marginTop: -SPACING.xs, marginBottom: SPACING.md, paddingHorizontal: SPACING.md, paddingVertical: 8, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: COLORS.accent + '30', backgroundColor: COLORS.accent + '0A' },
+  extraLoggedText: { flex: 1, fontSize: FONTS.sizes.xs, fontWeight: '600', color: COLORS.text.secondary },
 
   // Coach card — gold border + expandable
   coachCard:       { marginHorizontal: SPACING.lg, marginBottom: SPACING.md, backgroundColor: COLORS.surface, borderRadius: RADIUS.xl, padding: SPACING.lg, borderWidth: 1.5, borderColor: COLORS.accent },

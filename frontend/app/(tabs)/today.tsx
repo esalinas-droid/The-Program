@@ -3154,6 +3154,21 @@ export default function TodayScreen() {
   // B1 fix: initialize as null; never default to 'program' to prevent UI flash
   const [trainingMode, setTrainingMode] = useState<'program' | 'free' | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
+  // Extra workouts (week-0 quick-logger entries) logged for today — one small
+  // line under the coach note in program mode; purely additive.
+  const [extraToday, setExtraToday] = useState<any[]>([]);
+  useFocusEffect(useCallback(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const todayStr = getLocalDateString();
+        const resp: any = await logApi.listWithLimit({ startDate: todayStr, endDate: todayStr });
+        const all: any[] = Array.isArray(resp) ? resp : (resp?.logs || []);
+        if (alive) setExtraToday(all.filter((l: any) => (l.week ?? 1) === 0));
+      } catch { if (alive) setExtraToday([]); }
+    })();
+    return () => { alive = false; };
+  }, []));
   // P2b: profile units for field-header labels
   const [profileUnits, setProfileUnits] = useState<'lbs' | 'kgs'>('lbs');
 
@@ -7415,6 +7430,25 @@ export default function TodayScreen() {
           </View>
         ) : null}
 
+        {/* Extra workout logged today — one line, tap to view/edit the entries */}
+        {extraToday.length > 0 && (
+          <TouchableOpacity
+            testID="today-extra-logged-line"
+            style={s.extraLoggedRow}
+            activeOpacity={0.75}
+            onPress={() => {
+              const ids = extraToday.map((l: any) => l._id || l.id).filter(Boolean);
+              if (ids.length) router.push({ pathname: '/tracker-review', params: { editingLogIds: JSON.stringify(ids) } } as any);
+            }}
+          >
+            <MaterialCommunityIcons name="check-circle" size={13} color={COLORS.accent} />
+            <Text style={s.extraLoggedText}>
+              Extra workout logged today · {[...new Set(extraToday.map((l: any) => l.exercise).filter(Boolean))].length} exercise(s)
+            </Text>
+            <MaterialCommunityIcons name="chevron-right" size={15} color={COLORS.text.muted} />
+          </TouchableOpacity>
+        )}
+
         {/* ── WARM-UP SECTION — P1: now rendered via ExerciseCard ──────────── */}
         {exercises.filter(ex => ex.category === 'warmup').length > 0 && (
           <>
@@ -8467,6 +8501,8 @@ const s = StyleSheet.create({
   // Slim italic coach note (replaced old coachCard)
   coachNote:     { marginHorizontal: SPACING.lg, marginTop: SPACING.sm, marginBottom: SPACING.md, paddingVertical: SPACING.sm, paddingHorizontal: SPACING.md, borderLeftWidth: 2, borderLeftColor: COLORS.accent + '70' },
   coachNoteText: { fontSize: FONTS.sizes.sm, color: COLORS.text.muted, fontStyle: 'italic', lineHeight: 20 },
+  extraLoggedRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginHorizontal: SPACING.lg, marginBottom: SPACING.md, paddingHorizontal: SPACING.md, paddingVertical: 8, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: COLORS.accent + '30', backgroundColor: COLORS.accent + '0A' },
+  extraLoggedText: { flex: 1, fontSize: FONTS.sizes.xs, fontWeight: '600', color: COLORS.text.secondary },
 
   // AI Program panel (visible when annual plan exists)
   aiPanel:        { marginHorizontal: SPACING.lg, marginBottom: SPACING.md, backgroundColor: COLORS.surface, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: COLORS.accentBlue + '50', borderLeftWidth: 3, borderLeftColor: COLORS.accentBlue, overflow: 'hidden' },
