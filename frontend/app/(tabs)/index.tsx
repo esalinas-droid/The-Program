@@ -49,6 +49,27 @@ function getBlockWeekRange(block: number): { start: number; end: number } {
 }
 
 // ── Coaching directive (contextual, coach-voice) ──────────────────────────────
+// The scripted 7-block text below was written for the app's ORIGINAL built-in
+// competition program. A user on their own plan (imported or AI-built) must
+// never see it — it talks about events, blocks and peaks they aren't doing.
+// When the real plan is loaded, speak only from its own phase name and week.
+function getPlanDirective(week: number, phaseName: string): string {
+  const p = phaseName.toLowerCase();
+  if (/deload|recovery|rest/.test(p)) {
+    return `Week ${week} is a recovery week in your program. Adaptation happens here — not in the gym. Move well, keep loads light, and prioritise sleep and food.`;
+  }
+  if (/peak|taper|test|real[iz]/.test(p)) {
+    return `Week ${week} — ${phaseName}. Loads sit near the top of your program. Move with intent, keep every rep crisp, and trust the work you've already banked. Less grinding, more precision.`;
+  }
+  if (/intro|base|foundation|accumul|volume|hypertroph/.test(p)) {
+    return `Week ${week} — ${phaseName}. This is where the base gets built: own every rep, chase quality over load, and log honestly so the next phase starts from real numbers.`;
+  }
+  if (/strength|intensif|power/.test(p)) {
+    return `Week ${week} — ${phaseName}. The load is climbing by design. Push your main work hard, keep technique the non-negotiable, and let the accessories do their quiet job.`;
+  }
+  return `Week ${week} — ${phaseName}. Run today's session exactly as written: full effort, honest logging, no freelancing. Consistency is what turns a program into progress.`;
+}
+
 function getCoachingDirective(week: number, block: number, phase: string): string {
   if (phase === 'Deload') {
     return `Week ${week} is a mandatory recovery week. Adaptation happens here — not in the gym. Drop loads to 40–50%, move through full range, and prioritise sleep and food. Every recovery week you take seriously is a PR you will hit next block.`;
@@ -452,7 +473,12 @@ export default function Dashboard() {
   const dispBlockStart = planInfo?.blockStart ?? blockStart;
   const dispBlockEnd   = planInfo?.blockEnd ?? blockEnd;
   const dispProgress   = planInfo ? Math.min(planInfo.progress, 1) : blockProgress;
-  const coachingNote  = getCoachingDirective(week, block, phase);
+  // With a real plan loaded, the directive speaks from THAT plan's phase —
+  // never the legacy built-in program's script (which told users on imported
+  // plans they were "ready" for events they aren't training for).
+  const coachingNote  = planInfo
+    ? getPlanDirective(week, planInfo.phaseName || dispPhaseRaw || 'Training')
+    : getCoachingDirective(week, block, phase);
   const shortNote     = getShortDirective(coachingNote);
   const hasMoreText   = shortNote.length < coachingNote.length;
 
