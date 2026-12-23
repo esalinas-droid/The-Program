@@ -3087,7 +3087,7 @@ async def parse_session_image(
 
     # ── Step 4: parse the image FIRST (the part the user actually needs) ─────
     try:
-        parse_result = await _vision_parser.parse_workout_image(image_bytes, model="claude-sonnet-5-5")
+        parse_result = await _vision_parser.parse_workout_image(image_bytes, model="claude-sonnet-5-5", user_id=userId)
         exercises     = parse_result["exercises"]
         session_title = parse_result.get("session_title")
         session_date  = parse_result.get("session_date")
@@ -3186,7 +3186,7 @@ async def parse_session_text(
         )
 
     try:
-        parse_result = await _vision_parser.parse_workout_text(text, model="claude-sonnet-5-5")
+        parse_result = await _vision_parser.parse_workout_text(text, model="claude-sonnet-5-5", user_id=userId)
         exercises     = parse_result["exercises"]
         session_title = parse_result.get("session_title")
         session_date  = parse_result.get("session_date")

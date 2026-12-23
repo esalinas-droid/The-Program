@@ -85,7 +85,11 @@ FREE_LIFETIME_IMPORTS = 0
 # subscription): the intro period gets a small, self-funding taste of
 # everything. Both limits are env-tunable.
 INTRO_IMPORT_LIMIT_DEFAULT = 2      # total during the intro month
-INTRO_CHAT_DAILY_DEFAULT = 30       # coach messages per day during the intro month
+# 15/day for the month-long $0.99 intro (Eric left the pick to us, Dec 23):
+# a month at 30/day could cost up to ~$25 of chat per heavy user; 15/day
+# halves the worst case (~$12) while staying far above typical use of a few
+# messages a day. Override any time with INTRO_CHAT_DAILY_LIMIT in .env.
+INTRO_CHAT_DAILY_DEFAULT = 15       # coach messages per day during the intro month
 
 
 def intro_budget_exempt() -> bool:

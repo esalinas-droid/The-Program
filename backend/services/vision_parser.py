@@ -169,12 +169,16 @@ def _empty_result() -> Dict:
     return {"session_title": None, "session_date": None, "confidence": "low", "exercises": []}
 
 
-async def _claude_parse(image_bytes: bytes, model: str) -> Dict:
+async def _claude_parse(image_bytes: bytes, model: str, user_id: Optional[str] = None) -> Dict:
     """Parse via the direct Anthropic API (ANTHROPIC_API_KEY)."""
     b64 = base64.b64encode(image_bytes).decode("ascii")
     response_text: str = await claude_complete(
         system=SYSTEM_PROMPT,
         user_text=_TRANSCRIBE_MSG,
+        # Logged per user so scans show in llm_calls and count under the
+        # non-payer budget like every other AI call (Eric, Dec 23).
+        feature="image_scan",
+        log_user_id=user_id,
         image_base64=b64,
         image_media_type=_image_media_type(image_bytes),
         # The JSON spells out EVERY set as its own object, so a dense log can
@@ -272,14 +276,15 @@ def _normalize_image_bytes(image_bytes: bytes) -> bytes:
         return image_bytes
 
 
-async def parse_workout_image(image_bytes: bytes, model: str = "claude-sonnet-5-5") -> Dict:
+async def parse_workout_image(image_bytes: bytes, model: str = "claude-sonnet-5-5",
+                              user_id: Optional[str] = None) -> Dict:
     """
     Returns a dict with {session_title, session_date, confidence, exercises}.
     Caller is responsible for credit management and refund-on-empty-result.
     """
     image_bytes = _normalize_image_bytes(image_bytes)
     if model.startswith("claude"):
-        return await _claude_parse(image_bytes, model)
+        return await _claude_parse(image_bytes, model, user_id)
     if model.startswith("gpt"):
         return await _openai_parse(image_bytes, model)
     raise ValueError(f"Unsupported vision model: {model}")
@@ -313,11 +318,13 @@ _TEXT_TRANSCRIBE_MSG_PREFIX = (
 )
 
 
-async def _claude_parse_text(text: str, model: str) -> Dict:
+async def _claude_parse_text(text: str, model: str, user_id: Optional[str] = None) -> Dict:
     """Parse pasted workout text via the direct Anthropic API."""
     response_text: str = await claude_complete(
         system=_TEXT_SYSTEM_PROMPT,
         user_text=_TEXT_TRANSCRIBE_MSG_PREFIX + text,
+        feature="text_parse",
+        log_user_id=user_id,
         # Input cap is 4000 chars but every set becomes its own JSON object:
         # ~20 exercises × 6 sets truncated at 2000 output tokens, breaking
         # json.loads and surfacing as "temporarily unavailable" on every retry.
@@ -365,14 +372,15 @@ async def _openai_parse_text(text: str, model: str = "gpt-4o") -> Dict:
     }
 
 
-async def parse_workout_text(text: str, model: str = "claude-sonnet-5-5") -> Dict:
+async def parse_workout_text(text: str, model: str = "claude-sonnet-5-5",
+                             user_id: Optional[str] = None) -> Dict:
     """
     Parse a user-pasted workout string into structured exercises.
     FREE — no credits, no image storage.
     Returns {session_title, session_date, confidence, exercises}.
     """
     if model.startswith("claude"):
-        return await _claude_parse_text(text, model)
+        return await _claude_parse_text(text, model, user_id)
     if model.startswith("gpt"):
         return await _openai_parse_text(text, model)
     raise ValueError(f"Unsupported text parse model: {model}")
