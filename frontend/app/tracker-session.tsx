@@ -115,8 +115,12 @@ function makeDefaultSet(): SessionSet {
 
 function hasAnyValue(set: SessionSet, type: PrescriptionType): boolean {
   switch (type) {
-    case 'weighted': case 'emom': case 'amrap': case 'for_time':
+    case 'weighted':
       return !!(set.weight || set.reps);
+    // Time-boxed types count any of their own fields as a value (time/rounds/
+    // reps/load) — they no longer require weight or reps.
+    case 'emom': case 'amrap': case 'for_time':
+      return !!(set.duration || set.reps || set.weight);
     case 'timed':     return !!set.duration;
     case 'distance':  return !!set.distance;
     case 'height':    return !!(set.heightVal || set.reps);
@@ -276,16 +280,43 @@ function SetRow({
   const rowBase = [sc.setRow, committed && sc.setRowCommitted, isActive && !committed && sc.setRowActive] as any;
 
   // ── Per-type renders ────────────────────────────────────────────────────
-  if (
-    prescriptionType === 'weighted' || prescriptionType === 'emom' ||
-    prescriptionType === 'amrap'    || prescriptionType === 'for_time'
-  ) {
+  if (prescriptionType === 'weighted') {
     return (
       <View style={rowBase}>
         {circleEl}{numCell}
         <FieldInput value={set.weight} onChange={v => onChange('weight', v)} placeholder="0" locked={isLocked} />
         <FieldInput value={set.reps}   onChange={v => onChange('reps', v)}   placeholder="0" decimal={false} locked={isLocked} />
         <FieldInput value={set.rpe}    onChange={v => onChange('rpe', v)}    placeholder="—" locked={isLocked} />
+        {trashEl}{savedEl}
+      </View>
+    );
+  }
+
+  // Time-boxed conditioning types get fields that fit (Eric, Dec 23):
+  //   FOR TIME — the time it took (+ optional load)
+  //   AMRAP    — the window in minutes, rounds completed (+ optional load)
+  //   EMOM     — total minutes, reps each minute (+ optional load)
+  if (prescriptionType === 'for_time') {
+    return (
+      <View style={rowBase}>
+        {circleEl}{numCell}
+        <View style={{ flex: 2 }}>
+          <FieldInput value={set.duration} onChange={v => onChange('duration', v)} placeholder="0" locked={isLocked} />
+        </View>
+        <UnitPills options={['sec', 'min']} value={set.durationUnit} onChange={v => onChange('durationUnit', v)} disabled={isLocked} />
+        <FieldInput value={set.weight} onChange={v => onChange('weight', v)} placeholder="0" flex={1} locked={isLocked} />
+        {trashEl}{savedEl}
+      </View>
+    );
+  }
+
+  if (prescriptionType === 'amrap' || prescriptionType === 'emom') {
+    return (
+      <View style={rowBase}>
+        {circleEl}{numCell}
+        <FieldInput value={set.duration} onChange={v => onChange('duration', v)} placeholder="0" locked={isLocked} />
+        <FieldInput value={set.reps}     onChange={v => onChange('reps', v)}     placeholder="0" decimal={false} locked={isLocked} />
+        <FieldInput value={set.weight}   onChange={v => onChange('weight', v)}   placeholder="0" locked={isLocked} />
         {trashEl}{savedEl}
       </View>
     );
@@ -384,8 +415,14 @@ function ExerciseColHeaders({
 }: { prescriptionType: PrescriptionType; modifiers: string[] }) {
   const showSide = modifiers.includes('Per side');
   switch (prescriptionType) {
-    case 'weighted': case 'emom': case 'amrap': case 'for_time':
+    case 'weighted':
       return <ColHeader labels={['LBS', 'REPS', 'RPE']} />;
+    case 'for_time':
+      return <ColHeader labels={['TIME', 'UNIT', 'LBS']} />;
+    case 'amrap':
+      return <ColHeader labels={['MIN', 'ROUNDS', 'LBS']} />;
+    case 'emom':
+      return <ColHeader labels={['MIN', 'REPS', 'LBS']} />;
     case 'timed':
       return <ColHeader labels={showSide ? ['DURATION', 'UNIT', 'SIDE'] : ['DURATION', 'UNIT']} />;
     case 'distance':
@@ -953,11 +990,11 @@ export default function TrackerSessionScreen() {
    * - Abandoned mid-session: previously committed sets already in DB — they persist.
    * - createBulk removed: this upsert path fully replaces it.
    */
-  const commitSet = async (exId: string, setId: string) => {
+  const commitSet = async (exId: string, setId: string): Promise<boolean> => {
     const ex = exercises.find(e => e.id === exId);
     const setIdx = ex?.sets.findIndex(s => s.id === setId) ?? -1;
     const set = ex?.sets[setIdx];
-    if (!ex || !set || setIdx < 0) return;
+    if (!ex || !set || setIdx < 0) return false;
 
     // Re-open: uncommit locally; DB record stays until a re-commit overwrites it
     if (set.committed) {
@@ -966,9 +1003,9 @@ export default function TrackerSessionScreen() {
           ? { ...e, sets: e.sets.map(s => s.id === setId ? { ...s, committed: false } : s) }
           : e
       ));
-      return;
+      return true;
     }
-    if (set.commitLoading) return;
+    if (set.commitLoading) return false;
 
     setExercises(prev => prev.map(e =>
       e.id === exId
@@ -995,6 +1032,12 @@ export default function TrackerSessionScreen() {
         // unit, so a kg lifter's sets were stored unitless and read as pounds
         // — unrecoverably. The unit comes from their profile.
         entry.weightUnit = profileUnitsRef.current === 'kg' ? 'kg' : 'lb';
+        // Time-boxed types carry their time too: FOR TIME uses the row's
+        // sec/min toggle; AMRAP and EMOM are entered in minutes.
+        if (pt !== 'weighted' && set.duration) {
+          entry.duration     = parseFloat(set.duration) || 0;
+          entry.durationUnit = pt === 'for_time' ? set.durationUnit : 'min';
+        }
       } else if (pt === 'timed') {
         entry.duration     = parseFloat(set.duration) || 0;
         entry.durationUnit = set.durationUnit;
@@ -1021,6 +1064,7 @@ export default function TrackerSessionScreen() {
           ? { ...e, sets: e.sets.map(s => s.id === setId ? { ...s, committed: true, commitLoading: false } : s) }
           : e
       ));
+      return true;
     } catch (err: any) {
       setExercises(prev => prev.map(e =>
         e.id === exId
@@ -1028,6 +1072,7 @@ export default function TrackerSessionScreen() {
           : e
       ));
       Alert.alert('Save failed', err?.message ?? 'Could not save this set. Try again.');
+      return false;
     }
   };
 
@@ -1061,16 +1106,36 @@ export default function TrackerSessionScreen() {
     return unsub;
   }, [navigation]);
 
-  /** Finish: committed sets already in DB — warn if typed sets were never saved. */
-  const handleFinish = () => {
-    if (uncommittedCount > 0) {
-      confirmLeave(
-        'Unsaved sets',
-        `${uncommittedCount} set(s) have values but were never checked off, so they are NOT saved. Tap the check on each set to save it, or leave and lose them.`,
-        () => { leaveConfirmedRef.current = true; router.back(); },
-      );
+  /** Finish = SAVE (Eric, Dec 23: "nothing saves" — he expected this button
+   *  to save). Commits every set that holds values and wasn't checked off
+   *  yet, then leaves. Previously it only warned and discarded. */
+  const [finishing, setFinishing] = useState(false);
+  const handleFinish = async () => {
+    if (finishing) return;
+    const pending: Array<[string, string]> = [];
+    let committedAlready = 0;
+    for (const e of exercises) {
+      for (const st of e.sets) {
+        if (st.committed) committedAlready++;
+        else if (hasAnyValue(st, e.prescriptionType)) pending.push([e.id, st.id]);
+      }
+    }
+    if (pending.length === 0 && committedAlready === 0 && exercises.length > 0) {
+      Alert.alert('Nothing to save yet',
+        'Enter at least one number on a set (time, reps, rounds or weight), then tap Finish.');
       return;
     }
+    setFinishing(true);
+    let allOk = true;
+    for (const [exId, setId] of pending) {
+      // Sequential on purpose: each commit shows its own error, and the
+      // backend upserts by setId so re-running after a failure is safe.
+      const ok = await commitSet(exId, setId);
+      if (!ok) allOk = false;
+    }
+    setFinishing(false);
+    if (!allOk) return; // stay — failed sets are still on screen to retry
+    leaveConfirmedRef.current = true;
     router.back();
   };
 
@@ -1196,15 +1261,18 @@ export default function TrackerSessionScreen() {
         </ScrollView>
 
         {/* ── Sticky Finish Footer ─────────────────────────────────────────── */}
-        {/* Phase 3: No Save button — sets commit individually. Finish just navigates back. */}
+        {/* Finish commits every set that holds values, then navigates back. */}
         <View style={[sc.footer, { paddingBottom: Math.max(insets.bottom, SPACING.md) }]}>
           <TouchableOpacity
-            style={sc.saveBtn}
+            style={[sc.saveBtn, finishing && { opacity: 0.6 }]}
             onPress={handleFinish}
+            disabled={finishing}
             activeOpacity={0.85}
           >
-            <MaterialCommunityIcons name="check-circle-outline" size={18} color={COLORS.primary} />
-            <Text style={sc.saveBtnText}>Finish session</Text>
+            {finishing
+              ? <ActivityIndicator size="small" color={COLORS.primary} />
+              : <MaterialCommunityIcons name="check-circle-outline" size={18} color={COLORS.primary} />}
+            <Text style={sc.saveBtnText}>{finishing ? 'Saving…' : 'Finish session'}</Text>
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>

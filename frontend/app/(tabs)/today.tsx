@@ -5123,9 +5123,18 @@ export default function TodayScreen() {
   // a small tag, shown only when this plan really has heavy and light days.
   const planSessionTypes = ((apiSession as any)?.planSessionTypes as string[] | undefined) ?? null;
   const sessionDisp = sessionDisplay(sessionType, planSessionTypes);
-  const sessionObj   = SESSION_OBJECTIVES[sessionType] || todaySession?.intentRPETarget || '';
-  const coachNote    = todaySession?.coachingNotes
-    || "Drive through today's session with full intent. Build deliberately to your peak and leave no doubt in those supplemental sets.";
+  // The legacy scripted objective/note (todaySession, from programData.ts)
+  // belongs ONLY to the built-in program: keyed by weekday, it described the
+  // wrong workout on a real plan (yoke/carry conditioning talk on an imported
+  // upper-body day). When the athlete has a plan session from the API, speak
+  // from that session's own fields — or stay silent, never from the script.
+  const planSess: any = apiSession?.session;
+  const sessionObj   = SESSION_OBJECTIVES[sessionType]
+    || (planSess ? String(planSess.objective || '') : (todaySession?.intentRPETarget || ''));
+  const coachNote    = planSess
+    ? String(planSess.coachNote || '')
+    : (todaySession?.coachingNotes
+       || "Drive through today's session with full intent. Build deliberately to your peak and leave no doubt in those supplemental sets.");
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
   // Audit Bug #8 fix: exerciseName and set were typed as optional, but the
