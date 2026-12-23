@@ -129,6 +129,10 @@ async def _log_llm_call(feature: str, user_id: Optional[str], usage, latency_s: 
             "model": model,
             "createdAt": datetime.now(timezone.utc).isoformat(),
         })
+        # Non-full-price accounts (free, $0.99 intro week) count against the
+        # global non-payer AI budget; full-price subscribers never do.
+        from routers.billing import meter_ai_call_cost
+        await meter_ai_call_cost(server.db, user_id, cost)
     except Exception:
         pass
 

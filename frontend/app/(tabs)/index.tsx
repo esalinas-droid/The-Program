@@ -564,7 +564,7 @@ export default function Dashboard() {
                 {([
                   ['brain', 'AI-built program, coached week to week'],
                   ['chat-processing-outline', 'Pocket Coach — ask anything, anytime'],
-                  ['file-upload-outline', 'Unlimited program imports'],
+                  ['file-upload-outline', 'Import any coach\'s program file'],
                 ] as const).map(([icon, label]) => (
                   <View key={label} style={s.proLockRow}>
                     <MaterialCommunityIcons name={icon} size={16} color={COLORS.accent} />
@@ -572,7 +572,14 @@ export default function Dashboard() {
                     <MaterialCommunityIcons name="lock-outline" size={14} color={COLORS.text.muted} />
                   </View>
                 ))}
-                <Text style={s.proLockHint}>UNLOCK WITH PRO</Text>
+                <Text style={s.proLockHint}>FIRST WEEK $0.99</Text>
+                <TouchableOpacity
+                  testID="see-sample-link"
+                  onPress={() => router.push('/sample-program' as any)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Text style={s.proLockSample}>See a sample program first</Text>
+                </TouchableOpacity>
               </TouchableOpacity>
             )}
           </View>
@@ -995,6 +1002,7 @@ const s = StyleSheet.create({
   proLockRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 7 },
   proLockText: { flex: 1, fontSize: FONTS.sizes.sm, color: COLORS.text.secondary },
   proLockHint: { textAlign: 'center', fontSize: 11, fontWeight: '800', letterSpacing: 1.2, color: COLORS.accent, paddingTop: 8, paddingBottom: 2 },
+  proLockSample: { textAlign: 'center', fontSize: 12, color: COLORS.text.muted, textDecorationLine: 'underline', paddingTop: 6, paddingBottom: 2 },
 
   // Competition slim banner (above header)
   compSlimBanner: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: SPACING.lg, paddingVertical: 8, backgroundColor: COLORS.surface, borderBottomWidth: 1, borderBottomColor: COLORS.border, gap: SPACING.xs },

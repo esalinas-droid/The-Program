@@ -32,7 +32,7 @@ import {
   ExtractionConfidence,
 } from '../../../src/utils/api';
 import { getProfile, saveProfile, invalidateTodayScreen } from '../../../src/utils/storage';
-import { isPaymentRequired } from '../../../src/utils/entitlements';
+import { isPaymentRequired, apiErrorDetail } from '../../../src/utils/entitlements';
 import { billingApi } from '../../../src/utils/api';
 import { getLocalDateString } from '../../../src/utils/dateHelpers';
 import { setParsedSession } from '../../../src/utils/parsedSessionStore';
@@ -139,6 +139,7 @@ export default function BuildPlanScreen() {
         if (!e?.enforced) return;
         const lastOne =
           (e.importReason === 'pro_monthly' && e.importsRemaining === 1) ||
+          (e.importReason === 'intro_allowance' && e.importsRemaining === 1) ||
           (e.importReason === 'free_allowance' && !(e.importCredits > 0));
         setLastImportNote(!!lastOne);
       })
@@ -201,9 +202,9 @@ export default function BuildPlanScreen() {
       } catch { /* non-critical */ }
     } catch (e: any) {
       if (isPaymentRequired(e)) {
-        // Free account out of import allowance (only once billing is
-        // enforced): offer Pro / import packs instead of an error wall.
-        setErrorMsg("You've used your free import. Pro includes unlimited imports, or grab an import pack.");
+        // Out of import allowance (only once billing is enforced): show the
+        // server's reason-specific message, then the paywall.
+        setErrorMsg(apiErrorDetail(e) ?? 'Importing a program is part of Pro — your first week is $0.99. Or grab an import pack.');
         setPhase('error');
         router.push('/paywall' as any);
         return;

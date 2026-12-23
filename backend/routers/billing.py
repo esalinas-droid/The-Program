@@ -76,7 +76,32 @@ def billing_enforced() -> bool:
     return os.environ.get("BILLING_ENFORCE", "") == "1"
 
 
-FREE_LIFETIME_IMPORTS = 1  # the one taster import a free account gets
+# Eric's decision (Dec 23): the free tier gets NO AI imports — free users see
+# the built-in look-only sample instead, and taste real AI via the $0.99
+# first week. Free-tier AI spend is therefore exactly $0.
+FREE_LIFETIME_IMPORTS = 0
+
+# $0.99 first week (replaces the free trial): the intro period gets a small,
+# self-funding taste of everything. Both limits are env-tunable.
+INTRO_IMPORT_LIMIT_DEFAULT = 2      # total during the intro week
+INTRO_CHAT_DAILY_DEFAULT = 30       # coach messages per day during the intro week
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+def intro_import_limit() -> int:
+    return _env_int("INTRO_IMPORT_LIMIT", INTRO_IMPORT_LIMIT_DEFAULT)
+
+
+def _is_intro(doc: Optional[dict]) -> bool:
+    """True while the subscription is in its introductory period ($0.99 first
+    week, or a store trial). RevenueCat's webhook reports period_type."""
+    return str((doc or {}).get("periodType") or "").upper() in ("TRIAL", "INTRO")
 
 
 PRO_MONTHLY_IMPORTS_DEFAULT = 8  # Eric's decision (Dec 22): 8/month, no rollover
@@ -122,52 +147,101 @@ async def allow_background_ai(db, user_id: str) -> bool:
         return True
 
 
-def free_ai_budget_usd() -> float:
-    """Global monthly budget for free-tier AI spend (the free lifetime
-    imports). 0/unset = guard off. When the month's free-import cost passes
-    it, new free imports pause until the 1st; Pro and purchased credits are
-    never affected."""
+NONPAYER_AI_BUDGET_DEFAULT = 30.0  # Eric's hard cap (Dec 23): $30/month
+
+
+def nonpayer_ai_budget_usd() -> float:
+    """Hard monthly ceiling on AI spend by accounts not paying full price
+    (free users and $0.99 intro weeks), NET of what intro users paid. "0"
+    turns the guard off; any other number overrides the $30 default."""
+    raw = os.environ.get("NONPAYER_AI_BUDGET_USD", "").strip()
+    if not raw:
+        return NONPAYER_AI_BUDGET_DEFAULT
     try:
-        return max(0.0, float(os.environ.get("FREE_TIER_AI_BUDGET_USD", "").strip() or 0))
+        return max(0.0, float(raw))
     except ValueError:
-        return 0.0
+        return NONPAYER_AI_BUDGET_DEFAULT
 
 
-async def free_budget_exceeded(db) -> bool:
-    budget = free_ai_budget_usd()
+async def nonpayer_budget_exceeded(db) -> bool:
+    """Applies only while billing is enforced. The meter already nets out
+    intro payments (credit_nonpayer_payment), so ~30 paying first-week users
+    can't trip the cap on their own."""
+    if not billing_enforced():
+        return False
+    budget = nonpayer_ai_budget_usd()
     if budget <= 0:
         return False
     try:
         meter = await db.billing_meters.find_one({"month": _month_key()})
-        return float((meter or {}).get("freeImportCostUsd") or 0) >= budget
+        return float((meter or {}).get("nonPayerAiCostUsd") or 0) >= budget
     except Exception:
         return False  # fail open
 
 
-async def record_free_import_cost(db, cost_usd: float) -> None:
-    """Called after a free-allowance extraction, with its real cost."""
+async def record_nonpayer_cost(db, cost_usd: float) -> None:
+    """Add a non-full-price account's real AI cost to the month's meter."""
     try:
         await db.billing_meters.update_one(
             {"month": _month_key()},
-            {"$inc": {"freeImportCostUsd": float(cost_usd or 0), "freeImportCount": 1}},
+            {"$inc": {"nonPayerAiCostUsd": float(cost_usd or 0), "nonPayerAiCalls": 1}},
             upsert=True,
         )
     except Exception as e:
-        logger.warning(f"[Billing] free-import meter write failed: {e}")
+        logger.warning(f"[Billing] non-payer meter write failed: {e}")
+
+
+async def credit_nonpayer_payment(db, net_usd: float) -> None:
+    """Subtract an intro-week payment (net of Apple/Google) from the meter,
+    so intro users' own money funds their AI before the cap counts it."""
+    try:
+        await db.billing_meters.update_one(
+            {"month": _month_key()},
+            {"$inc": {"nonPayerAiCostUsd": -abs(float(net_usd or 0))}},
+            upsert=True,
+        )
+    except Exception as e:
+        logger.warning(f"[Billing] intro-payment credit failed: {e}")
+
+
+async def meter_ai_call_cost(db, user_id: Optional[str], cost_usd: float) -> None:
+    """Called by the LLM client after every logged call: if the user isn't a
+    full-price subscriber, their cost counts against the non-payer budget.
+    Never raises."""
+    if not billing_enforced() or not user_id or not cost_usd:
+        return
+    try:
+        doc = await db.entitlements.find_one({"userId": user_id})
+        status = _entitlement_status(doc)
+        if status["plan"] != "pro" or _is_intro(doc):
+            await record_nonpayer_cost(db, cost_usd)
+    except Exception:
+        pass
 
 
 async def check_import_allowance(db, user_id: str) -> dict:
     """May this user run a plan extraction? Returns
     {allowed, reason, plan, remainingCredits}. Never raises.
 
-    pro -> unlimited (or PRO_MONTHLY_IMPORTS per month when set, then
-    purchased credits); free -> FREE_LIFETIME_IMPORTS lifetime, then
-    purchased import credits. One credit per Build-Plan RUN."""
+    full-price pro -> PRO_MONTHLY_IMPORTS/month (8), then credits; intro
+    week ($0.99) -> INTRO_IMPORT_LIMIT total (2), then credits, both under
+    the non-payer budget; free -> purchased credits only (the free taste is
+    the built-in sample, which costs no AI). One credit per Build-Plan RUN."""
     if not billing_enforced():
         return {"allowed": True, "reason": "billing_off", "plan": "free", "remainingCredits": None}
     doc = await db.entitlements.find_one({"userId": user_id})
     status = _entitlement_status(doc)
+    credits = int((doc or {}).get("importCredits") or 0)
     if status["plan"] == "pro":
+        if _is_intro(doc):
+            used = int((doc or {}).get("introImportsUsed") or 0)
+            if used < intro_import_limit() and not await nonpayer_budget_exceeded(db):
+                return {"allowed": True, "reason": "intro_allowance", "plan": "pro",
+                        "remainingCredits": intro_import_limit() - used}
+            if credits > 0:
+                return {"allowed": True, "reason": "credit", "plan": "pro", "remainingCredits": credits}
+            reason = "budget_paused" if await nonpayer_budget_exceeded(db) else "no_allowance"
+            return {"allowed": False, "reason": reason, "plan": "pro", "remainingCredits": 0}
         limit = pro_monthly_import_limit()
         if limit is None:
             return {"allowed": True, "reason": "pro", "plan": "pro", "remainingCredits": None}
@@ -175,18 +249,16 @@ async def check_import_allowance(db, user_id: str) -> dict:
         if used < limit:
             return {"allowed": True, "reason": "pro_monthly", "plan": "pro",
                     "remainingCredits": limit - used}
-        credits = int((doc or {}).get("importCredits") or 0)
         if credits > 0:
             return {"allowed": True, "reason": "credit", "plan": "pro", "remainingCredits": credits}
         return {"allowed": False, "reason": "no_allowance", "plan": "pro", "remainingCredits": 0}
     used = int((doc or {}).get("importsUsed") or 0)
-    credits = int((doc or {}).get("importCredits") or 0)
-    if used < FREE_LIFETIME_IMPORTS:
-        if await free_budget_exceeded(db):
-            if credits > 0:  # purchased credits always work
-                return {"allowed": True, "reason": "credit", "plan": "free", "remainingCredits": credits}
-            return {"allowed": False, "reason": "free_budget_paused", "plan": "free", "remainingCredits": 0}
-        return {"allowed": True, "reason": "free_allowance", "plan": "free", "remainingCredits": credits}
+    if used < FREE_LIFETIME_IMPORTS:  # 0 today; kept so the taster can return
+        if credits > 0:
+            return {"allowed": True, "reason": "credit", "plan": "free", "remainingCredits": credits}
+        if not await nonpayer_budget_exceeded(db):
+            return {"allowed": True, "reason": "free_allowance", "plan": "free", "remainingCredits": credits}
+        return {"allowed": False, "reason": "budget_paused", "plan": "free", "remainingCredits": 0}
     if credits > 0:
         return {"allowed": True, "reason": "credit", "plan": "free", "remainingCredits": credits}
     return {"allowed": False, "reason": "no_allowance", "plan": "free", "remainingCredits": 0}
@@ -199,6 +271,15 @@ async def consume_import_allowance(db, user_id: str) -> None:
         return
     doc = await db.entitlements.find_one({"userId": user_id})
     if _entitlement_status(doc)["plan"] == "pro":
+        if _is_intro(doc):
+            if int((doc or {}).get("introImportsUsed") or 0) < intro_import_limit():
+                await db.entitlements.update_one(
+                    {"userId": user_id}, {"$inc": {"introImportsUsed": 1}}, upsert=True)
+            else:
+                await db.entitlements.update_one(
+                    {"userId": user_id, "importCredits": {"$gt": 0}},
+                    {"$inc": {"importCredits": -1}})
+            return
         limit = pro_monthly_import_limit()
         if limit is None:
             return
@@ -237,11 +318,6 @@ async def require_pro(db, user_id: str, feature: str) -> None:
 # ceiling is what bounds the worst-case AI bill per subscriber. Both are env
 # settings so they can be tuned from real llm_calls data without a deploy.
 def _chat_caps() -> tuple:
-    def _env_int(name: str, default: int) -> int:
-        try:
-            return int(os.environ.get(name, "").strip() or default)
-        except ValueError:
-            return default
     return _env_int("CHAT_DAILY_LIMIT", 100), _env_int("CHAT_MONTHLY_LIMIT", 600)
 
 
@@ -256,6 +332,15 @@ async def check_chat_cap(db, user_id: str) -> None:
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc)
         daily_limit, monthly_limit = _chat_caps()
+        # Intro week ($0.99): smaller daily cap, and the global non-payer
+        # budget applies — its message never blames the user.
+        doc = await db.entitlements.find_one({"userId": user_id})
+        if _is_intro(doc):
+            daily_limit = _env_int("INTRO_CHAT_DAILY_LIMIT", INTRO_CHAT_DAILY_DEFAULT)
+            if await nonpayer_budget_exceeded(db):
+                raise HTTPException(status_code=429, detail=(
+                    "The coach is at capacity this month — it resets on the 1st. "
+                    "Your training and logging keep working as normal."))
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
         monthly = await db.llm_calls.count_documents(
@@ -292,6 +377,8 @@ async def get_entitlement(userId: str = Depends(get_current_user)):
     out["importReason"] = allowance.get("reason")
     limit = pro_monthly_import_limit()
     out["proMonthlyImportLimit"] = limit
+    out["intro"] = _is_intro(doc)
+    out["introImportLimit"] = intro_import_limit()
     return out
 
 
@@ -342,7 +429,21 @@ async def revenuecat_webhook(request: Request, authorization: Optional[str] = He
             return {"ok": True, "applied": "import_credit", "credits": credits}
         update["status"] = "pro"
         update["expiresAtMs"] = event.get("expiration_at_ms")
+        # TRIAL/INTRO marks the $0.99 first week (smaller limits); any later
+        # event with a NORMAL period converts them to full price.
+        period_type = str(event.get("period_type") or "NORMAL").upper()
+        update["periodType"] = period_type
         await db.entitlements.update_one({"userId": user_id}, {"$set": update}, upsert=True)
+        if event_type == "INITIAL_PURCHASE" and period_type in ("TRIAL", "INTRO"):
+            # Net what the intro week paid (Apple/Google keep 15%) against the
+            # non-payer AI budget, so paying first-weekers can't trip the cap.
+            try:
+                price = float(event.get("price") or 0)
+            except (TypeError, ValueError):
+                price = 0.0
+            # A $0 store trial credits nothing; a paid intro nets ~85%.
+            if price > 0:
+                await credit_nonpayer_payment(db, round(price * 0.85, 4))
         return {"ok": True, "applied": "pro"}
 
     if event_type in _DEACTIVATING_EVENTS:
