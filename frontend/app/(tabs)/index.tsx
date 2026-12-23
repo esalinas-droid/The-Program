@@ -8,6 +8,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS, SPACING, FONTS, RADIUS, getSessionStyle } from '../../src/constants/theme';
 import { getProfile, saveProfile } from '../../src/utils/storage';
+import { getEntitlement } from '../../src/utils/entitlements';
 import { getStoredUser } from '../../src/utils/auth';
 import { toLocalDateString, getLocalDateString } from '../../src/utils/dateHelpers';
 import { logApi, prApi, programApi, painReportApi, readinessApi, weeklyReviewApi, deloadApi, competitionApi, rotationApi, liftsApi, streakApi, badgesApi, questApi, calendarApi, api, profileApi } from '../../src/utils/api';
@@ -169,11 +170,17 @@ export default function Dashboard() {
   // ── Today's session state ───────────────────────────────────────────────────
   // Derived in render from weekEvents + AsyncStorage finish flag — no extra state needed
   const [todaySessionFinished, setTodaySessionFinished] = useState(false);
+  const [showProLocks, setShowProLocks] = useState(false);
 
   const loadData = useCallback(async () => {
     const prof = await getProfile();
     if (!prof) { setLoading(false); return; }
     setProfile(prof);
+    // Locked Pro cards in tracker mode — only while billing is enforced and
+    // this account is free; invisible to testers until the switch flips.
+    getEntitlement()
+      .then(e => setShowProLocks(e.enforced === true && e.plan === 'free'))
+      .catch(() => {});
     // BUG 3C: Load auth user name as fallback for greeting
     const authUser = await getStoredUser();
     if (authUser?.name) setAuthUserName(authUser.name);
@@ -512,27 +519,69 @@ export default function Dashboard() {
             onPress={() => router.push('/settings')}
             style={s.settingsBtn}
           >
-            <MaterialCommunityIcons name="cog-outline" size={26} color={COLORS.text.secondary} />
+            {(() => {
+              const nm = (profile?.name || authUserName || '').trim();
+              const initials = nm
+                ? nm.split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase()
+                : null;
+              return initials ? (
+                <View style={s.avatarCircle}>
+                  <Text style={s.avatarText}>{initials}</Text>
+                </View>
+              ) : (
+                <MaterialCommunityIcons name="cog-outline" size={26} color={COLORS.text.secondary} />
+              );
+            })()}
           </TouchableOpacity>
         </View>
 
         {/* ── TODAY'S SESSION CARD — program mode or tracker mode ── */}
         {profile?.training_mode === 'free' ? (
-          /* ── TRACKER MODE CARD ── */
-          <View
-            ref={sessionCardRef}
-            collapsable={false}
-            style={[s.restDayCard, { borderColor: '#2A9D8F30', backgroundColor: '#0E1614' }]}
-          >
-            <View style={[s.restDayIcon, { backgroundColor: '#2A9D8F15' }]}>
-              <MaterialCommunityIcons name="notebook-outline" size={26} color="#2A9D8F" />
+          /* ── TRACKER MODE CARD (+ locked Pro features while enforced) ── */
+          <View>
+            <View
+              ref={sessionCardRef}
+              collapsable={false}
+              style={[s.restDayCard, { borderColor: '#2A9D8F30', backgroundColor: '#0E1614' }]}
+            >
+              <View style={[s.restDayIcon, { backgroundColor: '#2A9D8F15' }]}>
+                <MaterialCommunityIcons name="notebook-outline" size={26} color="#2A9D8F" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[s.restDayTitle, { color: '#2A9D8F' }]}>Tracker Mode</Text>
+                <Text style={s.restDayText}>
+                  You're doing your own programming. Log when you train — the coach has full context of your training history.
+                </Text>
+              </View>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[s.restDayTitle, { color: '#2A9D8F' }]}>Tracker Mode</Text>
-              <Text style={s.restDayText}>
-                You're doing your own programming. Log when you train — the coach has full context of your training history.
-              </Text>
-            </View>
+            {showProLocks && (
+              <TouchableOpacity
+                testID="pro-locked-card"
+                style={s.proLockCard}
+                onPress={() => router.push('/paywall' as any)}
+                activeOpacity={0.8}
+              >
+                {([
+                  ['brain', 'AI-built program, coached week to week'],
+                  ['chat-processing-outline', 'Pocket Coach — ask anything, anytime'],
+                  ['file-upload-outline', 'Import any coach\'s program file'],
+                ] as const).map(([icon, label]) => (
+                  <View key={label} style={s.proLockRow}>
+                    <MaterialCommunityIcons name={icon} size={16} color={COLORS.accent} />
+                    <Text style={s.proLockText}>{label}</Text>
+                    <MaterialCommunityIcons name="lock-outline" size={14} color={COLORS.text.muted} />
+                  </View>
+                ))}
+                <Text style={s.proLockHint}>FIRST WEEK $0.99</Text>
+                <TouchableOpacity
+                  testID="see-sample-link"
+                  onPress={() => router.push('/sample-program' as any)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Text style={s.proLockSample}>See a sample program first</Text>
+                </TouchableOpacity>
+              </TouchableOpacity>
+            )}
           </View>
         ) : sessionCardState === 'rest_day' ? (
           /* ── REST DAY ── */
@@ -935,6 +984,25 @@ const s = StyleSheet.create({
   greeting:     { fontSize: FONTS.sizes.xxl + 2, fontWeight: FONTS.weights.heavy, color: COLORS.text.primary, lineHeight: 32 },
   date:         { fontSize: FONTS.sizes.sm, color: COLORS.text.muted, marginTop: 3 },
   settingsBtn:  { padding: 4, marginTop: 2 },
+  avatarCircle: {
+    width: 34, height: 34, borderRadius: 17,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  avatarText: { color: COLORS.text.primary, fontSize: 13, fontWeight: '700', letterSpacing: 0.5 },
+
+  // Locked Pro features (tracker mode, billing enforced)
+  proLockCard: {
+    marginTop: SPACING.sm, marginHorizontal: SPACING.lg,
+    backgroundColor: COLORS.surface, borderRadius: RADIUS.lg,
+    borderWidth: 1, borderColor: 'rgba(201,168,76,0.25)',
+    paddingVertical: SPACING.sm, paddingHorizontal: SPACING.md,
+  },
+  proLockRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 7 },
+  proLockText: { flex: 1, fontSize: FONTS.sizes.sm, color: COLORS.text.secondary },
+  proLockHint: { textAlign: 'center', fontSize: 11, fontWeight: '800', letterSpacing: 1.2, color: COLORS.accent, paddingTop: 8, paddingBottom: 2 },
+  proLockSample: { textAlign: 'center', fontSize: 12, color: COLORS.text.muted, textDecorationLine: 'underline', paddingTop: 6, paddingBottom: 2 },
 
   // Competition slim banner (above header)
   compSlimBanner: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: SPACING.lg, paddingVertical: 8, backgroundColor: COLORS.surface, borderBottomWidth: 1, borderBottomColor: COLORS.border, gap: SPACING.xs },

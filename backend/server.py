@@ -1,6 +1,7 @@
 from routers.program import program_router, _store as _prog_store, _id as _prog_id
 from routers.documents import documents_router
 from routers.auth import auth_router, admin_router
+from routers.billing import billing_router
 from middleware import DEFAULT_USER as _PROG_USER, get_current_user
 from coach_triggers import get_active_trigger
 from models.schemas import (
@@ -2207,6 +2208,22 @@ def _plan_block_phase_for_week(plan: dict, week_num: int) -> tuple[str, str] | N
         return None
     return None
 
+
+def _plan_max_week(plan: dict) -> int | None:
+    """Highest weekNumber the plan defines, or None."""
+    try:
+        nums = [
+            int(_wk.get("weekNumber"))
+            for _ph in plan.get("phases") or []
+            for _bl in _ph.get("blocks") or []
+            for _wk in _bl.get("weeks") or []
+            if _wk.get("weekNumber") is not None
+        ]
+        return max(nums) if nums else None
+    except Exception:
+        return None
+
+
 def _generate_calendar_events(
     plan,
     preferred_days: list,
@@ -4235,7 +4252,8 @@ async def create_session_rating(body: SessionRatingCreate, userId: str = Depends
     avg_recent_rpe = sum(r.get("rpe", 7) for r in prev_ratings) / len(prev_ratings) if prev_ratings else body.rpe
 
     ai_insight = ""
-    if _openai_client:
+    from routers.billing import allow_background_ai as _allow_bg_ai
+    if _openai_client and await _allow_bg_ai(db, userId):
         try:
             rpe_trend = "up" if body.rpe > avg_recent_rpe + 0.5 else "down" if body.rpe < avg_recent_rpe - 0.5 else "stable"
             ctx = (
@@ -4247,6 +4265,7 @@ async def create_session_rating(body: SessionRatingCreate, userId: str = Depends
                 ctx += f" Athlete note: {body.notes}"
 
             raw_insight = await _claude_complete(
+                feature="session_insight", log_user_id=userId, light=True,
                 system=(
                     "You are a strength coach. Give 1-2 sentences of post-session insight based on the data. "
                     "Be specific and actionable. Focus on recovery, readiness, or a performance signal. "
@@ -5157,6 +5176,9 @@ async def _update_coach_memory(user_id: str):
     Short conversations that simply end are picked up by the staleness check
     on the user's next chat. Never raises — failures retry on the next call."""
     try:
+        from routers.billing import allow_background_ai as _allow_bg_ai
+        if not await _allow_bg_ai(db, user_id):
+            return
         now = datetime.now(timezone.utc)
         convs = await db.conversations.find({"userId": user_id}).sort("updatedAt", -1).limit(12).to_list(12)
         to_fold = []
@@ -5192,6 +5214,7 @@ async def _update_coach_memory(user_id: str):
         existing = (mem_doc or {}).get("summary") or "(no memory yet)"
 
         new_summary = await _claude_complete(
+            feature="coach_memory", log_user_id=user_id, light=True,
             system=_MEMORY_SYSTEM_MSG,
             user_text=f"EXISTING MEMORY:\n{existing}\n\nNEW CONVERSATION EXCERPTS:\n{excerpts}",
             max_tokens=1200,
@@ -5275,6 +5298,8 @@ class MemoryCorrectionRequest(BaseModel):
 async def correct_coach_memory(body: MemoryCorrectionRequest, userId: str = Depends(get_current_user)):
     """User-submitted correction — folded into memory as AUTHORITATIVE content
     that must override conflicting older facts. Returns the updated summary."""
+    from routers.billing import require_pro as _require_pro
+    await _require_pro(db, userId, "Pocket Coach")
     correction = (body.correction or "").strip()[:500]
     if not correction:
         raise HTTPException(status_code=400, detail="Correction text required.")
@@ -5282,6 +5307,7 @@ async def correct_coach_memory(body: MemoryCorrectionRequest, userId: str = Depe
     existing = (mem_doc or {}).get("summary") or "(no memory yet)"
     try:
         new_summary = await _claude_complete(
+            feature="coach_memory", log_user_id=userId, light=True,
             system=_MEMORY_SYSTEM_MSG,
             user_text=(
                 f"EXISTING MEMORY:\n{existing}\n\n"
@@ -5319,6 +5345,11 @@ async def clear_coach_memory(userId: str = Depends(get_current_user)):
 async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_user)):
     if not _openai_client or not _supabase_client:
         raise HTTPException(status_code=503, detail="Coach service not ready yet")
+
+    # Billing gate — no-op until BILLING_ENFORCE=1 (see routers/billing.py)
+    from routers.billing import require_pro, check_chat_cap
+    await require_pro(db, userId, "Pocket Coach")
+    await check_chat_cap(db, userId)
 
     # ── 0. Trim conversation history early so the truncation flag can be shown
     #      to the model in its system prompt (consistency-rule support).
@@ -5430,6 +5461,15 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
         _bp_plan = await db.saved_plans.find_one({"userId": userId, "status": "active"})
         if _bp_plan:
             _bp = _plan_block_phase_for_week(_bp_plan, week)
+            if _bp is None:
+                # The profile week auto-advances and can run past the plan's
+                # last week; the Today endpoint clamps to the plan's final
+                # week, so the chat context must too or it falls back to the
+                # generic template and contradicts the plan.
+                _max_wk = _plan_max_week(_bp_plan)
+                if _max_wk and week > _max_wk:
+                    week = _max_wk
+                    _bp = _plan_block_phase_for_week(_bp_plan, week)
             if _bp:
                 block, phase = _bp
     except Exception as _bp_err:
@@ -6123,6 +6163,7 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
     # ── 9c. Single LLM call — history passed as prior turns ──────────────────
     try:
         response_text = await _claude_complete(
+            feature="coach_chat", log_user_id=userId,
             system=system_prompt,
             user_text=request.message,
             history=_chat_history,
@@ -7969,6 +8010,7 @@ async def upload_program(body: UploadRequest, userId: str = Depends(get_current_
                    '"notes": "..."}')
 
         raw = await claude_complete(
+            feature="program_doc_analysis", log_user_id=userId,
             system="You are an expert strength coach analyzing a client's workout program documents. Extract structured data. Return ONLY valid JSON.",
             user_text=prompt,
             max_tokens=4000,
@@ -8029,6 +8071,7 @@ async def upload_medical(body: UploadRequest, userId: str = Depends(get_current_
                    '"summary": "Overall assessment in 1-2 sentences"}')
 
         raw = await claude_complete(
+            feature="medical_doc_analysis", log_user_id=userId,
             system=(
                 "You are a sports medicine AI assistant analyzing medical documents for a strength training program. "
                 "Identify conditions, injuries, and limitations that affect training. "
@@ -8544,7 +8587,8 @@ async def get_weekly_review(userId: str = Depends(get_current_user)):
 
     # ── AI-generated review ────────────────────────────────────────────────────
     review_data: dict = {}
-    if _openai_client:
+    from routers.billing import allow_background_ai as _allow_bg_ai
+    if _openai_client and await _allow_bg_ai(db, userId):
         try:
             context_lines = [
                 f"Week {current_week} summary ({week_start} → {week_end}):",
@@ -8570,6 +8614,7 @@ Write a weekly review as JSON (no markdown):
 }}"""
 
             raw = await _claude_complete(
+                feature="weekly_review", log_user_id=userId, light=True,
                 system="You are an expert strength coach writing weekly training reviews. Be specific, data-driven, and use a direct coaching voice. Return ONLY valid JSON.",
                 user_text=ai_prompt,
                 max_tokens=1500,
@@ -10387,6 +10432,7 @@ app.include_router(program_router)
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(documents_router, prefix="/api")
+app.include_router(billing_router, prefix="/api")
 
 app.add_middleware(
     CORSMiddleware,

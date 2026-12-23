@@ -43,11 +43,14 @@ export default function TabLayout() {
         tabBarIcon: ({ color }) => <MaterialCommunityIcons name="clipboard-list" size={24} color={color} />,
         tabBarTestID: 'tab-today',
       }} />
-      <Tabs.Screen name="log" options={{
-        title: 'Schedule',
-        tabBarIcon: ({ color }) => <MaterialCommunityIcons name="calendar-month-outline" size={24} color={color} />,
-        tabBarTestID: 'tab-schedule',
+      <Tabs.Screen name="coach" options={{
+        title: 'Coach',
+        tabBarIcon: ({ color }) => <MaterialCommunityIcons name="brain" size={24} color={color} />,
+        tabBarTestID: 'tab-coach',
       }} />
+      {/* Schedule left the tab bar (it lives in Tools now) but keeps its
+          route so every existing /(tabs)/log link still works. */}
+      <Tabs.Screen name="log" options={{ href: null }} />
       <Tabs.Screen name="track" options={{
         title: 'Track',
         tabBarIcon: ({ color }) => <MaterialCommunityIcons name="chart-line" size={24} color={color} />,

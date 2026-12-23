@@ -17,7 +17,7 @@
       "policy": "fingerprint"
     },
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "bundleIdentifier": "com.theprogramapp.ai",
       "icon": "./assets/logo-icon.png",
       "infoPlist": {

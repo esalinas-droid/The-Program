@@ -1,0 +1,263 @@
+/**
+ * Paywall — shown once after workout 1, then only when a locked paid
+ * feature is tapped. "Not now" always exits to Today (tracking stays free).
+ *
+ * HELD: this screen is scaffolding for the paid tier. It is not linked from
+ * anywhere yet, and real purchases need (a) Eric's RevenueCat project with
+ * products configured and (b) a new EAS build that includes the
+ * react-native-purchases native module. On binaries without it, the screen
+ * says purchases arrive with the next app version.
+ */
+
+import React, { useEffect, useState } from 'react';
+import {
+  View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Platform,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { COLORS, FONTS, RADIUS } from '../src/constants/theme';
+import { profileApi } from '../src/utils/api';
+import {
+  purchasesAvailable, configurePurchases, getPaywallPackages, purchase, restorePurchases,
+  PaywallPackage,
+} from '../src/utils/purchases';
+import { refreshEntitlement } from '../src/utils/entitlements';
+
+const BG = '#0A0A0C';
+const CARD = '#111114';
+const GOLD = '#C9A84C';
+const BORDER = '#1E1E22';
+const TEAL = '#4DCEA6';
+
+// One line changes by group (plan doc): strongman / coached / powerlifter.
+const GROUP_LINES: Record<string, string> = {
+  strongman: 'Train to your show date with Pocket Coach',
+  coached: "Your coach's plan, with answers between check-ins",
+  default: 'A plan that adjusts, and a coach you can ask',
+};
+
+const PRO_FEATURES: Array<{ icon: string; text: string }> = [
+  { icon: 'robot', text: 'AI program built for you, week by week' },
+  { icon: 'file-upload-outline', text: "8 program imports a month — any coach's spreadsheet or doc, re-runs of the same file always free" },
+  { icon: 'chat-processing-outline', text: 'Pocket Coach: ask anything, any time' },
+  { icon: 'chart-timeline-variant', text: 'Weekly check-ins, insights and trend reads' },
+  { icon: 'battery-heart-variant', text: 'Readiness-based auto-adjustments and deload timing' },
+];
+
+export default function PaywallScreen() {
+  const router = useRouter();
+  const params = useLocalSearchParams<{ group?: string }>();
+  const [loading, setLoading] = useState(true);
+  const [buying, setBuying] = useState(false);
+  const [packages, setPackages] = useState<PaywallPackage[]>([]);
+  const [available, setAvailable] = useState(false);
+  const [selected, setSelected] = useState(0);
+
+  const groupLine = GROUP_LINES[params.group ?? ''] ?? GROUP_LINES.default;
+
+  // "Not now" never traps anyone: after the workout-1 offer it lands on
+  // Today (tracking keeps working free); from a locked-feature tap it goes
+  // back to where the user was.
+  const dismiss = () => {
+    if ((params as any).from === 'workout1' || !router.canGoBack()) {
+      router.replace('/(tabs)/today' as any);
+    } else {
+      router.back();
+    }
+  };
+
+  useEffect(() => {
+    (async () => {
+      try {
+        if (purchasesAvailable()) {
+          const prof: any = await profileApi.get().catch(() => null);
+          const uid = prof?.userId || prof?.id;
+          if (uid && (await configurePurchases(String(uid)))) {
+            const pkgs = await getPaywallPackages();
+            setPackages(pkgs);
+            setAvailable(pkgs.length > 0);
+          }
+        }
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, []);
+
+  // Consumable import packs (5/$4.99, 10/$9.99) live in the same offering;
+  // split them from the subscription cards.
+  const isPack = (p: PaywallPackage) => /import/i.test(p.identifier) || /import/i.test(p.title);
+  const subs = packages.filter(p => !isPack(p));
+  const packs = packages.filter(isPack);
+
+  const handleBuyPack = async (pkg: PaywallPackage) => {
+    if (buying) return;
+    setBuying(true);
+    try {
+      const res = await purchase(pkg);
+      if (res.ok) {
+        await refreshEntitlement();
+        Alert.alert('Imports added', 'Your import pack is ready to use.', [
+          { text: 'OK', onPress: dismiss },
+        ]);
+      } else if (!res.cancelled) {
+        Alert.alert('Purchase failed', 'Nothing was charged. Please try again.');
+      }
+    } finally {
+      setBuying(false);
+    }
+  };
+
+  const handleBuy = async () => {
+    const pkg = subs[selected];
+    if (!pkg || buying) return;
+    setBuying(true);
+    try {
+      const res = await purchase(pkg);
+      if (res.ok) {
+        await refreshEntitlement();
+        Alert.alert('Welcome to Pro', 'Your plan is active.', [
+          { text: 'Start training', onPress: dismiss },
+        ]);
+      } else if (!res.cancelled) {
+        Alert.alert('Purchase failed', 'Nothing was charged. Please try again.');
+      }
+    } finally {
+      setBuying(false);
+    }
+  };
+
+  const handleRestore = async () => {
+    const ok = await restorePurchases();
+    if (ok) {
+      await refreshEntitlement();
+      Alert.alert('Restored', 'Your plan is active again.', [
+        { text: 'OK', onPress: dismiss },
+      ]);
+    } else {
+      Alert.alert('Nothing to restore', 'No previous purchase was found for this account.');
+    }
+  };
+
+  return (
+    <SafeAreaView style={s.safe} edges={['top']}>
+      <ScrollView contentContainerStyle={s.scroll}>
+        <TouchableOpacity testID="paywall-not-now" style={s.closeBtn} onPress={dismiss}>
+          <Text style={s.closeText}>Not now</Text>
+        </TouchableOpacity>
+
+        <MaterialCommunityIcons name="shield-crown-outline" size={44} color={GOLD} style={{ alignSelf: 'center' }} />
+        <Text style={s.title}>THE PROGRAM PRO</Text>
+        <Text style={s.subtitle}>{groupLine}</Text>
+
+        <View style={s.features}>
+          {PRO_FEATURES.map((f) => (
+            <View key={f.icon} style={s.featureRow}>
+              <MaterialCommunityIcons name={f.icon as any} size={20} color={TEAL} />
+              <Text style={s.featureText}>{f.text}</Text>
+            </View>
+          ))}
+        </View>
+
+        {loading ? (
+          <ActivityIndicator color={GOLD} style={{ marginVertical: 24 }} />
+        ) : available ? (
+          <>
+            {subs.map((p, i) => (
+              <TouchableOpacity
+                key={p.identifier}
+                style={[s.planCard, i === selected && s.planCardSelected]}
+                onPress={() => setSelected(i)}
+                activeOpacity={0.85}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={s.planName}>{p.period === 'yearly' ? 'Yearly' : p.period === 'monthly' ? 'Monthly' : p.title}</Text>
+                  <Text style={s.planPrice}>{p.priceString}{p.period === 'yearly' ? ' / year' : p.period === 'monthly' ? ' / month' : ''}</Text>
+                </View>
+                {p.period === 'yearly' && (
+                  <View style={s.badge}><Text style={s.badgeText}>BEST VALUE</Text></View>
+                )}
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity testID="paywall-buy" style={s.cta} onPress={handleBuy} disabled={buying} activeOpacity={0.85}>
+              {buying ? <ActivityIndicator color="#000" /> : <Text style={s.ctaText}>START — FIRST WEEK $0.99</Text>}
+            </TouchableOpacity>
+            <Text style={s.fineprint}>
+              $0.99 for your first week, then the plan price unless you cancel in
+              {Platform.OS === 'ios' ? ' Settings → Apple Account → Subscriptions' : ' Google Play → Subscriptions'} at
+              least a day before it ends. One introductory week per account.
+            </Text>
+            <TouchableOpacity onPress={() => router.push('/sample-program' as any)}>
+              <Text style={s.restore}>See a sample program first</Text>
+            </TouchableOpacity>
+            {packs.length > 0 && (
+              <View style={s.packSection}>
+                <Text style={s.packHeading}>Just need an import?</Text>
+                <View style={s.packRow}>
+                  {packs.map((p) => (
+                    <TouchableOpacity
+                      key={p.identifier}
+                      style={s.packCard}
+                      onPress={() => handleBuyPack(p)}
+                      disabled={buying}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={s.packTitle}>{p.title}</Text>
+                      <Text style={s.packPrice}>{p.priceString}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <Text style={s.packNote}>One import = one Build Plan run on a document. Packs never expire.</Text>
+              </View>
+            )}
+            <TouchableOpacity onPress={handleRestore}>
+              <Text style={s.restore}>Restore purchase</Text>
+            </TouchableOpacity>
+          </>
+        ) : (
+          <View style={s.unavailable}>
+            <MaterialCommunityIcons name="progress-clock" size={22} color={COLORS.text.muted} />
+            <Text style={s.unavailableText}>
+              Purchases arrive with the next app version. Everything you can see today stays free while we finish it.
+            </Text>
+          </View>
+        )}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const s = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: BG },
+  scroll: { padding: 20, paddingBottom: 48 },
+  closeBtn: { alignSelf: 'flex-end', paddingVertical: 6, paddingHorizontal: 10 },
+  closeText: { color: COLORS.text.muted, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.semibold },
+  title: { color: GOLD, fontSize: FONTS.sizes.xl, fontWeight: FONTS.weights.heavy, textAlign: 'center', letterSpacing: 2, marginTop: 10 },
+  subtitle: { color: COLORS.text.primary, fontSize: FONTS.sizes.base, textAlign: 'center', marginTop: 8, marginBottom: 20 },
+  features: { backgroundColor: CARD, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: BORDER, padding: 16, marginBottom: 20 },
+  featureRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 7 },
+  featureText: { color: COLORS.text.primary, fontSize: FONTS.sizes.sm, flex: 1 },
+  planCard: {
+    flexDirection: 'row', alignItems: 'center', backgroundColor: CARD, borderRadius: RADIUS.lg,
+    borderWidth: 1.5, borderColor: BORDER, padding: 16, marginBottom: 10,
+  },
+  planCardSelected: { borderColor: GOLD },
+  planName: { color: COLORS.text.primary, fontSize: FONTS.sizes.base, fontWeight: FONTS.weights.bold },
+  planPrice: { color: COLORS.text.muted, fontSize: FONTS.sizes.sm, marginTop: 2 },
+  badge: { backgroundColor: 'rgba(201,168,76,0.15)', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
+  badgeText: { color: GOLD, fontSize: 10, fontWeight: FONTS.weights.heavy, letterSpacing: 1 },
+  cta: { backgroundColor: GOLD, borderRadius: RADIUS.lg, paddingVertical: 16, alignItems: 'center', marginTop: 6 },
+  ctaText: { color: '#000', fontSize: FONTS.sizes.base, fontWeight: FONTS.weights.heavy, letterSpacing: 1 },
+  fineprint: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, textAlign: 'center', marginTop: 10, lineHeight: 16 },
+  restore: { color: COLORS.text.muted, fontSize: FONTS.sizes.sm, textAlign: 'center', marginTop: 14, textDecorationLine: 'underline' },
+  packSection: { marginTop: 22 },
+  packHeading: { color: COLORS.text.secondary, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.bold, textAlign: 'center', marginBottom: 10 },
+  packRow: { flexDirection: 'row', gap: 10 },
+  packCard: { flex: 1, backgroundColor: CARD, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: BORDER, padding: 14, alignItems: 'center' },
+  packTitle: { color: COLORS.text.primary, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.bold, textAlign: 'center' },
+  packPrice: { color: GOLD, fontSize: FONTS.sizes.base, fontWeight: FONTS.weights.heavy, marginTop: 4 },
+  packNote: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, textAlign: 'center', marginTop: 8 },
+  unavailable: { flexDirection: 'row', gap: 10, alignItems: 'center', backgroundColor: CARD, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: BORDER, padding: 16 },
+  unavailableText: { color: COLORS.text.muted, fontSize: FONTS.sizes.sm, flex: 1, lineHeight: 19 },
+});

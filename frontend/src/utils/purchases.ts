@@ -1,0 +1,111 @@
+/**
+ * purchases.ts — thin wrapper around react-native-purchases (RevenueCat).
+ *
+ * The native module only exists in binaries built AFTER the dependency was
+ * added, and this code also ships by OTA to older binaries — so everything
+ * loads the SDK lazily inside try/catch and degrades to "unavailable"
+ * instead of crashing. Real purchases need a new EAS build; in Expo Go the
+ * SDK runs in preview (mock) mode.
+ */
+
+import { Platform } from 'react-native';
+
+// Public SDK keys (safe to embed — these are not secrets; the secret keys
+// stay in the RevenueCat dashboard). Fill in once Eric creates the
+// RevenueCat project: Project settings → API keys → "Public app-specific
+// API keys".
+const RC_API_KEY_IOS = '';
+const RC_API_KEY_ANDROID = '';
+
+let _purchases: any | null | undefined; // undefined = not tried, null = unavailable
+let _configured = false;
+
+function loadSdk(): any | null {
+  if (_purchases !== undefined) return _purchases;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const mod = require('react-native-purchases');
+    _purchases = mod?.default ?? mod;
+  } catch {
+    _purchases = null; // old binary without the native module, or dep absent
+  }
+  return _purchases;
+}
+
+export function purchasesAvailable(): boolean {
+  return loadSdk() != null && !!(Platform.OS === 'ios' ? RC_API_KEY_IOS : RC_API_KEY_ANDROID);
+}
+
+/** Configure once per app run, tied to our own userId so RevenueCat's
+ *  webhook events carry it back to the backend. Safe to call repeatedly. */
+export async function configurePurchases(userId: string): Promise<boolean> {
+  const Purchases = loadSdk();
+  const apiKey = Platform.OS === 'ios' ? RC_API_KEY_IOS : RC_API_KEY_ANDROID;
+  if (!Purchases || !apiKey) return false;
+  try {
+    if (!_configured) {
+      Purchases.configure({ apiKey, appUserID: userId });
+      _configured = true;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface PaywallPackage {
+  identifier: string;           // e.g. "$rc_annual", "$rc_monthly"
+  title: string;                // store product title
+  priceString: string;          // localized, e.g. "$79.99"
+  period: 'yearly' | 'monthly' | 'other';
+  rcPackage: any;               // pass back to purchase()
+}
+
+/** Current offering's packages, yearly first; [] when unavailable. */
+export async function getPaywallPackages(): Promise<PaywallPackage[]> {
+  const Purchases = loadSdk();
+  if (!Purchases || !_configured) return [];
+  try {
+    const offerings = await Purchases.getOfferings();
+    const pkgs = offerings?.current?.availablePackages ?? [];
+    const mapped: PaywallPackage[] = pkgs.map((p: any) => ({
+      identifier: p.identifier,
+      title: p.product?.title ?? '',
+      priceString: p.product?.priceString ?? '',
+      period:
+        p.packageType === 'ANNUAL' ? 'yearly'
+        : p.packageType === 'MONTHLY' ? 'monthly'
+        : 'other',
+      rcPackage: p,
+    }));
+    mapped.sort((a, b) => (a.period === 'yearly' ? -1 : b.period === 'yearly' ? 1 : 0));
+    return mapped;
+  } catch {
+    return [];
+  }
+}
+
+/** Returns true when the purchase completed and the entitlement is active.
+ *  The backend learns about it from RevenueCat's webhook, not from here. */
+export async function purchase(pkg: PaywallPackage): Promise<{ ok: boolean; cancelled: boolean }> {
+  const Purchases = loadSdk();
+  if (!Purchases || !_configured) return { ok: false, cancelled: false };
+  try {
+    const { customerInfo } = await Purchases.purchasePackage(pkg.rcPackage);
+    const active = Object.keys(customerInfo?.entitlements?.active ?? {}).length > 0;
+    return { ok: active, cancelled: false };
+  } catch (e: any) {
+    return { ok: false, cancelled: !!e?.userCancelled };
+  }
+}
+
+export async function restorePurchases(): Promise<boolean> {
+  const Purchases = loadSdk();
+  if (!Purchases || !_configured) return false;
+  try {
+    const customerInfo = await Purchases.restorePurchases();
+    return Object.keys(customerInfo?.entitlements?.active ?? {}).length > 0;
+  } catch {
+    return false;
+  }
+}

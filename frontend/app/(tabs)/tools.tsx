@@ -87,6 +87,7 @@ export default function ToolsScreen() {
 
         {/* ── TRAINING ── */}
         <Text style={s.sectionLabel}>TRAINING</Text>
+        <ListTool testID="tool-schedule"  icon="calendar-month-outline"  label="Schedule"          desc="Your week and full program calendar"  color="#5B9CF5" onPress={() => router.push('/(tabs)/log' as any)} />
         <ListTool testID="tool-checkin"   icon="clipboard-check-outline" label="Weekly Check-In"   desc="Review and coach recommendations"    color="#4DCEA6" onPress={() => router.push('/tools/checkin')}   />
         <ListTool testID="tool-changelog" icon="history"                  label="Change Log"        desc="AI program changes with undo"         color="#888888" onPress={() => router.push('/tools/changelog')} />
         <ListTool testID="tool-calendar"  icon="calendar-month"           label="Workout Calendar"  desc="52-week schedule and reminders"       color="#5B9CF5" onPress={() => router.push('/tools/calendar')}  />

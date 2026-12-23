@@ -25,4 +25,5 @@ USER_COLLECTIONS = [
     "credit_transactions", "weekly_quests", "streak_freezes",
     "session_finishes", "session_added_exercises",
     "training_analytics", "llm_extractions",
+    "entitlements", "llm_calls", "extraction_cache",
 ]
