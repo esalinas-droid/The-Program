@@ -635,7 +635,7 @@ export default function Dashboard() {
               <TouchableOpacity
                 testID="extra-workout-btn"
                 style={s.extraWorkoutBtn}
-                onPress={() => router.push('/tracker-session' as any)}
+                onPress={() => router.push({ pathname: '/tracker-session', params: { date: getLocalDateString() } } as any)}
                 activeOpacity={0.8}
               >
                 <MaterialCommunityIcons name="plus" size={14} color={COLORS.accent} />

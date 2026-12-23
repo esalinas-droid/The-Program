@@ -255,7 +255,7 @@ function SetRow({
         <ActivityIndicator size="small" color={GOLD} style={{ width: 24, height: 24 }} />
       ) : committed ? (
         <View style={sc.circleCommitted}>
-          <MaterialCommunityIcons name="check" size={13} color="#fff" />
+          <MaterialCommunityIcons name="check" size={13} color={COLORS.primary} />
         </View>
       ) : (
         <View style={[sc.circleIdle, isActive && sc.circleActive]} />
@@ -863,6 +863,7 @@ export default function TrackerSessionScreen() {
   });
   const [isEditingLabel,  setIsEditingLabel]  = useState(false);
   const [sessionNotes,    setSessionNotes]    = useState('');
+  const [showNotes,       setShowNotes]       = useState(false);
   const [exercises,       setExercises]       = useState<SessionExercise[]>([]);
 
   // The athlete's weight unit, loaded once from the cached profile. A ref, not
@@ -1160,12 +1161,15 @@ export default function TrackerSessionScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top + HEADER_HEIGHT : 0}
       >
-        {/* ── Header ─────────────────────────────────────────────────────── */}
+        {/* ── Header: heavy uppercase title + gold date sub-line ──────────── */}
         <View style={sc.header}>
           <TouchableOpacity onPress={handleBack} style={sc.headerBack}>
             <MaterialCommunityIcons name="arrow-left" size={22} color={COLORS.text.primary} />
           </TouchableOpacity>
-          <Text style={sc.headerTitle}>New session</Text>
+          <View style={{ flex: 1, alignItems: 'center' }}>
+            <Text style={sc.headerTitle}>{params.date ? 'EXTRA WORKOUT' : 'NEW SESSION'}</Text>
+            <Text style={sc.headerDate}>{sessionLabel.toUpperCase()}</Text>
+          </View>
           <View style={{ width: 44 }} />
         </View>
 
@@ -1207,26 +1211,44 @@ export default function TrackerSessionScreen() {
             </TouchableOpacity>
           </View>
 
-          {/* Session notes */}
-          <TextInput
-            style={sc.notesInput}
-            value={sessionNotes}
-            onChangeText={setSessionNotes}
-            placeholder="Add session notes..."
-            placeholderTextColor={COLORS.text.muted}
-            multiline
-            numberOfLines={2}
-            textAlignVertical="top"
-          />
+          {/* Session notes — collapsed to a link until wanted */}
+          {showNotes || sessionNotes ? (
+            <TextInput
+              style={sc.notesInput}
+              value={sessionNotes}
+              onChangeText={setSessionNotes}
+              placeholder="Add session notes..."
+              placeholderTextColor={COLORS.text.muted}
+              multiline
+              numberOfLines={2}
+              textAlignVertical="top"
+              autoFocus={showNotes && !sessionNotes}
+            />
+          ) : (
+            <TouchableOpacity onPress={() => setShowNotes(true)} style={sc.addNoteLink} activeOpacity={0.7}>
+              <MaterialCommunityIcons name="note-plus-outline" size={14} color={COLORS.text.muted} />
+              <Text style={sc.addNoteLinkText}>Add note</Text>
+            </TouchableOpacity>
+          )}
 
           {/* Exercises section */}
           <Text style={sc.exercisesSectionLabel}>EXERCISES</Text>
 
           {exercises.length === 0 && (
             <View style={sc.emptyExercises}>
-              <MaterialCommunityIcons name="dumbbell" size={32} color={COLORS.text.muted} />
-              <Text style={sc.emptyText}>No exercises yet</Text>
-              <Text style={sc.emptySubText}>Tap "+ Add exercise" below to get started</Text>
+              <MaterialCommunityIcons name="dumbbell" size={32} color={GOLD} />
+              <Text style={sc.emptyText}>Nothing logged yet</Text>
+              <Text style={sc.emptySubText}>
+                Log lifts, cardio or conditioning.{'\n'}Your program stays untouched.
+              </Text>
+              <TouchableOpacity
+                style={sc.emptyAddBtn}
+                onPress={() => setShowAddSheet(true)}
+                activeOpacity={0.85}
+              >
+                <MaterialCommunityIcons name="plus" size={16} color={COLORS.primary} />
+                <Text style={sc.emptyAddBtnText}>ADD EXERCISE</Text>
+              </TouchableOpacity>
             </View>
           )}
 
@@ -1263,6 +1285,13 @@ export default function TrackerSessionScreen() {
         {/* ── Sticky Finish Footer ─────────────────────────────────────────── */}
         {/* Finish commits every set that holds values, then navigates back. */}
         <View style={[sc.footer, { paddingBottom: Math.max(insets.bottom, SPACING.md) }]}>
+          {(() => {
+            const savedCount = exercises.reduce((n, e) => n + e.sets.filter(st => st.committed).length, 0);
+            const line = uncommittedCount > 0
+              ? `${uncommittedCount} set${uncommittedCount === 1 ? '' : 's'} will save to ${sessionLabel}`
+              : savedCount > 0 ? `All sets saved to ${sessionLabel}` : null;
+            return line ? <Text style={sc.finishHint}>{line}</Text> : null;
+          })()}
           <TouchableOpacity
             style={[sc.saveBtn, finishing && { opacity: 0.6 }]}
             onPress={handleFinish}
@@ -1327,9 +1356,13 @@ const sc = StyleSheet.create({
   },
   headerBack: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerTitle: {
-    flex: 1, textAlign: 'center',
     color: COLORS.text.primary,
-    fontSize: FONTS.sizes.lg, fontWeight: FONTS.weights.semibold,
+    fontSize: FONTS.sizes.lg, fontWeight: FONTS.weights.heavy,
+    letterSpacing: 1.2,
+  },
+  headerDate: {
+    color: GOLD, fontSize: FONTS.sizes.xs,
+    fontWeight: FONTS.weights.bold, letterSpacing: 1.5, marginTop: 1,
   },
 
   // Body
@@ -1365,6 +1398,29 @@ const sc = StyleSheet.create({
     color: COLORS.text.primary, fontSize: FONTS.sizes.sm,
     minHeight: 52, textAlignVertical: 'top',
     marginBottom: SPACING.lg,
+  },
+
+  addNoteLink: {
+    flexDirection: 'row', alignItems: 'center', gap: 5,
+    alignSelf: 'flex-start', paddingVertical: 4, marginBottom: SPACING.lg,
+  },
+  addNoteLinkText: {
+    color: COLORS.text.muted, fontSize: FONTS.sizes.sm,
+    textDecorationLine: 'underline',
+  },
+  emptyAddBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    backgroundColor: GOLD, borderRadius: RADIUS.md,
+    paddingHorizontal: SPACING.lg, paddingVertical: 10,
+    marginTop: SPACING.md,
+  },
+  emptyAddBtnText: {
+    color: COLORS.primary, fontSize: FONTS.sizes.xs,
+    fontWeight: FONTS.weights.heavy, letterSpacing: 1,
+  },
+  finishHint: {
+    textAlign: 'center', color: COLORS.text.muted,
+    fontSize: FONTS.sizes.xs, marginBottom: SPACING.sm,
   },
 
   // Exercises section
@@ -1500,7 +1556,7 @@ const sc = StyleSheet.create({
   circleActive: { borderColor: GOLD },
   circleCommitted: {
     width: 22, height: 22, borderRadius: 11,
-    backgroundColor: '#4CAF50',
+    backgroundColor: GOLD,
     alignItems: 'center', justifyContent: 'center',
   },
 
@@ -1510,7 +1566,7 @@ const sc = StyleSheet.create({
     paddingLeft: SPACING.md - 2,
   },
   setRowCommitted: {
-    backgroundColor: '#4CAF5010',
+    backgroundColor: GOLD + '10',
   },
 
   // "Saved ✓" flash
@@ -1521,7 +1577,7 @@ const sc = StyleSheet.create({
     backgroundColor: `${COLORS.surface}EE`,
   },
   savedBadgeText: {
-    fontSize: 10, color: '#4CAF50',
+    fontSize: 10, color: GOLD,
     fontWeight: FONTS.weights.bold, letterSpacing: 0.4,
   },
 
