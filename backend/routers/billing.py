@@ -81,10 +81,21 @@ def billing_enforced() -> bool:
 # first week. Free-tier AI spend is therefore exactly $0.
 FREE_LIFETIME_IMPORTS = 0
 
-# $0.99 first week (replaces the free trial): the intro period gets a small,
-# self-funding taste of everything. Both limits are env-tunable.
-INTRO_IMPORT_LIMIT_DEFAULT = 2      # total during the intro week
-INTRO_CHAT_DAILY_DEFAULT = 30       # coach messages per day during the intro week
+# $0.99 first MONTH (Apple doesn't allow a paid 1-week intro on a monthly
+# subscription): the intro period gets a small, self-funding taste of
+# everything. Both limits are env-tunable.
+INTRO_IMPORT_LIMIT_DEFAULT = 2      # total during the intro month
+INTRO_CHAT_DAILY_DEFAULT = 30       # coach messages per day during the intro month
+
+
+def intro_budget_exempt() -> bool:
+    """Eric (Dec 23): launch with intro ($0.99 first-month) users NOT paused by
+    the $30 non-payer cap — their own limits (imports, daily chat) bound the
+    cost, and each purchase nets ~$0.84 into the meter anyway. Their spend is
+    still METERED for visibility; only the pause is skipped. Set
+    INTRO_BUDGET_EXEMPT=0 to put them back under the cap without new code.
+    Free (never-paid) users stay under the cap either way."""
+    return (os.environ.get("INTRO_BUDGET_EXEMPT", "1").strip() or "1") != "0"
 
 
 def _env_int(name: str, default: int) -> int:
@@ -235,12 +246,13 @@ async def check_import_allowance(db, user_id: str) -> dict:
     if status["plan"] == "pro":
         if _is_intro(doc):
             used = int((doc or {}).get("introImportsUsed") or 0)
-            if used < intro_import_limit() and not await nonpayer_budget_exceeded(db):
+            if used < intro_import_limit() and (intro_budget_exempt() or not await nonpayer_budget_exceeded(db)):
                 return {"allowed": True, "reason": "intro_allowance", "plan": "pro",
                         "remainingCredits": intro_import_limit() - used}
             if credits > 0:
                 return {"allowed": True, "reason": "credit", "plan": "pro", "remainingCredits": credits}
-            reason = "budget_paused" if await nonpayer_budget_exceeded(db) else "no_allowance"
+            reason = ("budget_paused" if not intro_budget_exempt() and await nonpayer_budget_exceeded(db)
+                      else "no_allowance")
             return {"allowed": False, "reason": reason, "plan": "pro", "remainingCredits": 0}
         limit = pro_monthly_import_limit()
         if limit is None:
@@ -332,12 +344,13 @@ async def check_chat_cap(db, user_id: str) -> None:
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc)
         daily_limit, monthly_limit = _chat_caps()
-        # Intro week ($0.99): smaller daily cap, and the global non-payer
-        # budget applies — its message never blames the user.
+        # Intro month ($0.99): smaller daily cap. The global non-payer budget
+        # pauses intro chat only when the exemption is off (INTRO_BUDGET_EXEMPT=0)
+        # — its message never blames the user.
         doc = await db.entitlements.find_one({"userId": user_id})
         if _is_intro(doc):
             daily_limit = _env_int("INTRO_CHAT_DAILY_LIMIT", INTRO_CHAT_DAILY_DEFAULT)
-            if await nonpayer_budget_exceeded(db):
+            if not intro_budget_exempt() and await nonpayer_budget_exceeded(db):
                 raise HTTPException(status_code=429, detail=(
                     "The coach is at capacity this month — it resets on the 1st. "
                     "Your training and logging keep working as normal."))
@@ -429,7 +442,7 @@ async def revenuecat_webhook(request: Request, authorization: Optional[str] = He
             return {"ok": True, "applied": "import_credit", "credits": credits}
         update["status"] = "pro"
         update["expiresAtMs"] = event.get("expiration_at_ms")
-        # TRIAL/INTRO marks the $0.99 first week (smaller limits); any later
+        # TRIAL/INTRO marks the $0.99 first month (smaller limits); any later
         # event with a NORMAL period converts them to full price.
         period_type = str(event.get("period_type") or "NORMAL").upper()
         update["periodType"] = period_type

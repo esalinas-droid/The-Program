@@ -578,7 +578,7 @@ async def build_plan_from_document(
             detail = ("You've used your included imports — they reset with your next billing period. "
                       "Need one now? Import packs top you up anytime.")
         else:
-            detail = ("Importing a program is part of Pro — your first week is $0.99. "
+            detail = ("Importing a program is part of Pro — your first month is $0.99. "
                       "Or grab an import pack.")
         raise HTTPException(status_code=402, detail=detail)
 

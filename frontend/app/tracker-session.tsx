@@ -804,6 +804,13 @@ export default function TrackerSessionScreen() {
   const params  = useLocalSearchParams<{ date?: string }>();
   const insets  = useSafeAreaInsets();
 
+  // The session's date: an explicit route param (Schedule's extra-workout tap
+  // on another day) wins; otherwise today. Every set logged here is stamped to
+  // it, so an extra workout added for Saturday lands ON Saturday.
+  const sessionDateRef = useRef<string>(
+    /^\d{4}-\d{2}-\d{2}$/.test(String(params.date ?? '')) ? String(params.date) : getLocalDateString()
+  );
+
   // Pre-fill session label from optional route param (e.g., tapping empty day on Schedule)
   const [sessionLabel, setSessionLabel] = useState(() => {
     if (params.date) {
@@ -970,10 +977,9 @@ export default function TrackerSessionScreen() {
     ));
 
     try {
-      const today = getLocalDateString(new Date());
       const entry: Parameters<typeof logApi.commitTrackerSet>[0] = {
         setId,
-        date: today,
+        date: sessionDateRef.current,
         sessionTitle: sessionLabel.trim() || 'Tracker Session',
         exercise: ex.name,
         setIndex: setIdx,

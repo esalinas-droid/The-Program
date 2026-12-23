@@ -5345,6 +5345,23 @@ async def clear_coach_memory(userId: str = Depends(get_current_user)):
 # ── POST /api/coach/chat ──────────────────────────────────────────────────────
 @api_router.post("/coach/chat")
 async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_user)):
+    # The app's screens say "Heavy"/"Speed" now, but stored plans and logs still
+    # carry the old conjugate codes (ME/DE ...). Every plan-derived string is
+    # passed through this before it reaches the coach, so the coach never says
+    # "ME Lower" to an athlete whose screen says "Heavy Lower".
+    _SESSION_NAME_SWAPS = (
+        ("Max Effort Lower", "Heavy Lower"), ("Max Effort Upper", "Heavy Upper"),
+        ("Dynamic Effort Lower", "Speed Lower"), ("Dynamic Effort Upper", "Speed Upper"),
+        ("ME Lower", "Heavy Lower"), ("ME Upper", "Heavy Upper"),
+        ("DE Lower", "Speed Lower"), ("DE Upper", "Speed Upper"),
+    )
+    def _plain_session_names(text: str) -> str:
+        if not text:
+            return text
+        out = str(text)
+        for _old, _new in _SESSION_NAME_SWAPS:
+            out = out.replace(_old, _new)
+        return out
     if not _openai_client or not _supabase_client:
         raise HTTPException(status_code=503, detail="Coach service not ready yet")
 
@@ -5875,7 +5892,9 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
         "- Sometimes: meet dates, body weight, and experience level\n\n"
         "You have access to all of this through the conversation context. Use it. Don't ask the user to repeat things you already "
         "know. When relevant, name their current block and week explicitly. \"You're in Block 1, Intro Phase, Week 1 — that block "
-        "exists for movement quality, not bench volume\" is better than vague \"your current program.\"\n\n"
+        "exists for movement quality, not bench volume\" is better than vague \"your current program.\"\n"
+        "Call sessions by the plain names the athlete's screen shows — \"Heavy Lower\", \"Speed Upper\" — and never by "
+        "abbreviations or legacy codes such as ME, DE, ML or DL, even if old data in the context uses them.\n\n"
 
         "RESPONSE LENGTH AND FORMAT\n"
         "Default to 50 words. Maximum 100 words unless the user explicitly asks for analysis, comparison, or programming theory. "
@@ -6100,10 +6119,11 @@ async def coach_chat(request: CoachRequest, userId: str = Depends(get_current_us
         f"TRAINING CONTEXT:\nWeek {week} | Block {block} | {phase} Phase"
         f"{_meet_ctx_str}"
         f"{_trends_ctx_str}"
-        f"\n\nRECENT SESSIONS:\n{recent_log}"
+        f"\n\nRECENT SESSIONS:\n{_plain_session_names(recent_log)}"
         f"{_notes_ctx_str}"
-        f"{_session_ctx_str}{_live_ctx_str}{_block_ctx_str}{_program_ctx_str}"
-        f"{coaching_intelligence}"
+        f"{_plain_session_names(_session_ctx_str)}{_live_ctx_str}"
+        f"{_plain_session_names(_block_ctx_str)}{_plain_session_names(_program_ctx_str)}"
+        f"{_plain_session_names(coaching_intelligence)}"
         f"{_memory_ctx_str}{_onboarding_ctx_str}"
         f"{rag_section}{user_doc_rag_section}"
     )
