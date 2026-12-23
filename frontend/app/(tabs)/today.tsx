@@ -129,6 +129,46 @@ const groupHasLocalAdds = <T extends { id: string; category?: string }>(
   return list.some(e => displayGroupOf(e.category) === group && isLocalOnlyExercise(e.id));
 };
 
+// An added exercise keeps the SPOT the user dragged it to: each one is saved
+// with `anchorAfterId` — the id of the exercise directly above it in its own
+// section (null = top of the section). On restore it is re-inserted there, not
+// appended. Anchor missing (older save) or anchor gone from the plan → fall
+// back to the end of its section, the old behavior.
+const withAddedAnchors = (list: any[]): any[] => {
+  const out: any[] = [];
+  list.forEach((e: any, i: number) => {
+    if (!isLocalOnlyExercise(e.id)) return;
+    const grp = displayGroupOf(e.category);
+    let anchor: string | null = null;
+    for (let j = i - 1; j >= 0; j--) {
+      if (displayGroupOf(list[j].category) === grp) { anchor = list[j].id; break; }
+    }
+    out.push({ ...e, anchorAfterId: anchor });
+  });
+  return out;
+};
+const insertAddedExercises = (base: any[], added: any[]): any[] => {
+  const out = [...base];
+  for (const a of added) {
+    const grp = displayGroupOf(a.category);
+    let insertAt = -1;
+    if (a.anchorAfterId === null) {
+      const first = out.findIndex((e: any) => displayGroupOf(e.category) === grp);
+      insertAt = first === -1 ? out.length : first;
+    } else if (typeof a.anchorAfterId === 'string') {
+      const i = out.findIndex((e: any) => e.id === a.anchorAfterId);
+      if (i !== -1) insertAt = i + 1;
+    }
+    if (insertAt === -1) { // no/stale anchor → end of its own section
+      let last = -1;
+      out.forEach((e: any, i: number) => { if (displayGroupOf(e.category) === grp) last = i; });
+      insertAt = last === -1 ? out.length : last + 1;
+    }
+    out.splice(insertAt, 0, a);
+  }
+  return out;
+};
+
 // Move an exercise to an absolute position *within its own display group*.
 // The group's flat-array slots are preserved (non-group exercises keep their
 // positions), mirroring the backend's within-group order reassignment.
@@ -4061,7 +4101,9 @@ export default function TodayScreen() {
   // ── Auto-persist added exercises (exercises added via "+ Add Exercise") ────────
   useEffect(() => {
     if (!initialLoadDone.current) return;
-    const addedExs = exercises.filter((e: any) => e.id.startsWith('added-ex-'));
+    // Saved WITH their position: anchorAfterId pins each one to the exercise
+    // above it, so a dragged spot survives reloads.
+    const addedExs = withAddedAnchors(exercises);
     const day = getLocalDateString();
     if (addedExs.length > 0) {
       AsyncStorage.setItem(ADDED_EXERCISES_KEY, JSON.stringify({ date: day, exercises: addedExs }))
@@ -4189,7 +4231,7 @@ export default function TodayScreen() {
                 if (!e?.id?.startsWith?.('added-ex-')) return true;
                 return addedNamesInStore.has((e?.name || '').trim().toLowerCase());
               });
-              return newOnes.length > 0 ? [...pruned, ...newOnes] : (pruned.length !== prev.length ? pruned : prev);
+              return newOnes.length > 0 ? insertAddedExercises(pruned, newOnes) : (pruned.length !== prev.length ? pruned : prev);
             });
           } else {
             // Nothing stored for today → drop any lingering added-ex-* rows
@@ -4502,8 +4544,8 @@ export default function TodayScreen() {
               const existingIds = new Set(exsWithAdded.map((e: any) => e.id));
               const newOnes = storedAdded.filter((e: any) => !existingIds.has(e.id));
               if (newOnes.length > 0) {
-                exsWithAdded = [...exsWithAdded, ...newOnes];
-                console.log('[Today] Full-rebuild: restored', newOnes.length, 'added exercises');
+                exsWithAdded = insertAddedExercises(exsWithAdded, newOnes);
+                console.log('[Today] Full-rebuild: restored', newOnes.length, 'added exercises at their saved spots');
               }
             }
           } catch (err) {
