@@ -186,6 +186,7 @@ class AthleteProfile(BaseDocument):
     has_completed_tour:   bool = False  # True after user finishes/skips the guided tour
     tour_version:         int  = 0      # bumped by TOUR_VERSION_CONSTANT when tour schema changes
     auto_play_coach_responses: bool = False   # Prompt 9B: auto-play TTS on new coach replies
+    aiConsentAt: Optional[str] = None  # when the user agreed to the AI-data consent screen
     createdAt: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updatedAt: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -226,6 +227,7 @@ class AthleteProfileUpdate(BaseModel):
     has_completed_tour:   Optional[bool] = None
     tour_version:         Optional[int]  = None
     auto_play_coach_responses: Optional[bool] = None   # Prompt 9B
+    aiConsentAt: Optional[str] = None  # AI-data consent timestamp (ISO) from the consent screen
 
 class WorkoutLogEntry(BaseDocument):
     userId: str = ""          # owner of this log entry
