@@ -33,16 +33,16 @@ export interface AddedExercise {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 export const PRESCRIPTION_TYPES: {
-  type: PrescriptionType; label: string; icon: string;
+  type: PrescriptionType; label: string; icon: string; hint: string;
 }[] = [
-  { type: 'weighted',  label: 'WEIGHTED',  icon: 'weight-lifter' },
-  { type: 'timed',     label: 'TIMED',     icon: 'timer-outline' },
-  { type: 'distance',  label: 'DISTANCE',  icon: 'run-fast' },
-  { type: 'height',    label: 'HEIGHT',    icon: 'arrow-up-bold-circle-outline' },
-  { type: 'calories',  label: 'CALORIES',  icon: 'fire' },
-  { type: 'emom',      label: 'EMOM',      icon: 'clock-outline' },
-  { type: 'amrap',     label: 'AMRAP',     icon: 'repeat-variant' },
-  { type: 'for_time',  label: 'FOR TIME',  icon: 'timer-sand' },
+  { type: 'weighted',  label: 'WEIGHTED',  icon: 'weight-lifter',  hint: 'sets × reps' },
+  { type: 'timed',     label: 'TIMED',     icon: 'timer-outline',  hint: 'hold / duration' },
+  { type: 'distance',  label: 'DISTANCE',  icon: 'run-fast',       hint: 'how far' },
+  { type: 'height',    label: 'HEIGHT',    icon: 'arrow-up-bold-circle-outline', hint: 'how high' },
+  { type: 'calories',  label: 'CALORIES',  icon: 'fire',           hint: 'cals burned' },
+  { type: 'emom',      label: 'EMOM',      icon: 'clock-outline',  hint: 'reps each min' },
+  { type: 'amrap',     label: 'AMRAP',     icon: 'repeat-variant', hint: 'rounds in time' },
+  { type: 'for_time',  label: 'FOR TIME',  icon: 'timer-sand',     hint: 'race the clock' },
 ];
 
 const MODIFIERS = [
@@ -245,6 +245,7 @@ export default function AddExerciseSheet({
               <Text style={[s.typeBtnLabel, active && s.typeBtnLabelActive]}>
                 {pt.label}
               </Text>
+              <Text style={s.typeBtnHint} numberOfLines={1}>{pt.hint}</Text>
             </TouchableOpacity>
           );
         })}
@@ -621,6 +622,10 @@ const s = StyleSheet.create({
     color: COLORS.text.muted, letterSpacing: 0.5, textAlign: 'center',
   },
   typeBtnLabelActive: { color: GOLD },
+  typeBtnHint: {
+    fontSize: 8, color: COLORS.text.muted, opacity: 0.8,
+    textAlign: 'center', marginTop: -2,
+  },
 
   // Search
   searchRow: {
