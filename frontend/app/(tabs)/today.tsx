@@ -104,6 +104,31 @@ const swapWithinGroup = <T extends { id: string; category?: string }>(
   return next;
 };
 
+// Added-for-today exercises (`added-ex-*`, from "+ Add Exercise" or a photo
+// scan) exist only on this device/day — the plan on the server has never heard
+// of them, so its reorder endpoint 404s on their ids. Reordering them is
+// local-only, and reordering a PLAN exercise past one must translate the
+// on-screen index into the plan-only index the backend's group actually has.
+const isLocalOnlyExercise = (id: string) => id.startsWith('added-ex-');
+const planOnlyGroupIndex = <T extends { id: string; category?: string }>(
+  list: T[], exerciseId: string,
+): number => {
+  const idx = list.findIndex(e => e.id === exerciseId);
+  if (idx === -1) return -1;
+  const group = displayGroupOf(list[idx].category);
+  return list
+    .filter(e => displayGroupOf(e.category) === group && !isLocalOnlyExercise(e.id))
+    .findIndex(e => e.id === exerciseId);
+};
+const groupHasLocalAdds = <T extends { id: string; category?: string }>(
+  list: T[], exerciseId: string,
+): boolean => {
+  const idx = list.findIndex(e => e.id === exerciseId);
+  if (idx === -1) return false;
+  const group = displayGroupOf(list[idx].category);
+  return list.some(e => displayGroupOf(e.category) === group && isLocalOnlyExercise(e.id));
+};
+
 // Move an exercise to an absolute position *within its own display group*.
 // The group's flat-array slots are preserved (non-group exercises keep their
 // positions), mirroring the backend's within-group order reassignment.
@@ -5570,12 +5595,31 @@ export default function TodayScreen() {
     setKebabMenuExId(null);
   };
 
+  // One up/down move, added-exercise-aware: local-only exercises never hit the
+  // API (the server 404s on their ids), and a plan exercise stepping over an
+  // added row translates to the plan-only index — or to no API call at all
+  // when the plan order didn't actually change.
+  const stepReorder = async (exerciseId: string, direction: 'up' | 'down'): Promise<void> => {
+    const next = swapWithinGroup(exercises, exerciseId, direction);
+    if (next === exercises) return; // at section edge → no-op
+    if (isLocalOnlyExercise(exerciseId)) { setExercises(next); return; }
+    if (groupHasLocalAdds(exercises, exerciseId)) {
+      const planAfter = planOnlyGroupIndex(next, exerciseId);
+      if (planAfter >= 0 && planAfter !== planOnlyGroupIndex(exercises, exerciseId)) {
+        await exerciseApi.reorderExercise(planId!, sessionId!, exerciseId, { newIndex: planAfter });
+      }
+      setExercises(next);
+      return;
+    }
+    await exerciseApi.reorderExercise(planId!, sessionId!, exerciseId, direction);
+    setExercises(next);
+  };
+
   const handleKebabOrder = async (direction: 'up' | 'down') => {
     if (!kebabMenuExId || !planId || !sessionId) return;
     setKebabSaving(true);
     try {
-      await exerciseApi.reorderExercise(planId, sessionId, kebabMenuExId, direction);
-      setExercises(prev => swapWithinGroup(prev, kebabMenuExId, direction));
+      await stepReorder(kebabMenuExId, direction);
     } catch (e) { console.warn('[Kebab] Reorder failed:', e); }
     setKebabSaving(false);
     setKebabMenuExId(null);
@@ -5585,26 +5629,35 @@ export default function TodayScreen() {
   const handleDirectOrder = useCallback(async (exerciseId: string, direction: 'up' | 'down') => {
     if (!planId || !sessionId) return;
     try {
-      await exerciseApi.reorderExercise(planId, sessionId, exerciseId, direction);
-      setExercises(prev => swapWithinGroup(prev, exerciseId, direction));
+      await stepReorder(exerciseId, direction);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (e) { console.warn('[Reorder] Failed:', e); }
-  }, [planId, sessionId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [planId, sessionId, exercises]);
 
   // ── Drag-to-reorder: move an exercise to an absolute slot within its section ──
   const handleDragReorder = useCallback(async (exerciseId: string, toIndex: number) => {
     if (!planId || !sessionId) return;
-    let prevSnapshot: Exercise[] = [];
-    setExercises(prev => { prevSnapshot = prev; return moveWithinGroup(prev, exerciseId, toIndex); });
+    const prevSnapshot = exercises;
+    const next = moveWithinGroup(exercises, exerciseId, toIndex);
+    if (next === exercises) return;
+    setExercises(next);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    // Added-for-today exercises: the local move is the whole job (auto-persist
+    // saves the new order); the server would 404 on their ids.
+    if (isLocalOnlyExercise(exerciseId)) return;
+    // Translate the on-screen drop slot into the plan-only index. When the
+    // move only crossed added rows, the plan order didn't change: skip the API.
+    const planIndexAfter = planOnlyGroupIndex(next, exerciseId);
+    if (planIndexAfter < 0 || planIndexAfter === planOnlyGroupIndex(exercises, exerciseId)) return;
     try {
-      await exerciseApi.reorderExercise(planId, sessionId, exerciseId, { newIndex: toIndex });
+      await exerciseApi.reorderExercise(planId, sessionId, exerciseId, { newIndex: planIndexAfter });
     } catch (e) {
       console.warn('[DragReorder] Failed, rolling back:', e);
       setExercises(prevSnapshot);
       Alert.alert('Reorder failed', 'Could not save the new order. Please try again.');
     }
-  }, [planId, sessionId]);
+  }, [planId, sessionId, exercises]);
 
   // Program-mode display-group arrays (drive rendering AND drag-reorder isolation).
   const warmupExercises   = exercises.filter(ex => ex.category === 'warmup');
