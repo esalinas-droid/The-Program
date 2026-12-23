@@ -728,3 +728,112 @@ async def list_users(authorization: Optional[str] = Header(None)):
         "count": len(users),
         "users": users,
     }
+
+
+@admin_router.get("/ai-spend")
+async def ai_spend_report(month: Optional[str] = None,
+                          key: Optional[str] = None,
+                          authorization: Optional[str] = Header(None)):
+    """Admin-only AI spend report (Eric, Dec 23) — phone-readable JSON.
+
+    Auth: Authorization: Bearer {ADMIN_API_SECRET} or ?key={ADMIN_API_SECRET}
+    (the ?key= form exists so it can be opened in a phone browser; the report
+    is read-only and contains no tokens or passwords). Disabled when
+    ADMIN_API_SECRET is unset. ?month=YYYY-MM defaults to the current month.
+
+    Returns: the month's budget meter (net non-payer cost), totals by feature,
+    overall spend split by tier (intro / full-price pro / free), and a
+    per-intro-user table of spend vs the ~$0.84 their $0.99 netted.
+    """
+    if not ADMIN_API_SECRET:
+        raise HTTPException(status_code=403, detail="Admin endpoint disabled (ADMIN_API_SECRET not configured).")
+    supplied = (authorization or "").removeprefix("Bearer ").strip() or (key or "").strip()
+    if not supplied:
+        raise HTTPException(status_code=401, detail="Admin auth required.")
+    if supplied != ADMIN_API_SECRET:
+        raise HTTPException(status_code=403, detail="Invalid admin secret.")
+
+    now = datetime.now(timezone.utc)
+    mk = (month or "").strip() or now.strftime("%Y-%m")
+    try:
+        start_dt = datetime.strptime(mk, "%Y-%m").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="month must be YYYY-MM")
+    end_dt = (start_dt.replace(year=start_dt.year + 1, month=1) if start_dt.month == 12
+              else start_dt.replace(month=start_dt.month + 1))
+    start_iso, end_iso = start_dt.isoformat(), end_dt.isoformat()
+
+    # Small at launch scale, so aggregate in Python rather than Mongo pipelines.
+    # llm_calls stores createdAt as an ISO string; llm_extractions as datetime.
+    calls = await db.llm_calls.find(
+        {"createdAt": {"$gte": start_iso, "$lt": end_iso}},
+        {"_id": 0, "userId": 1, "feature": 1, "approx_cost_usd": 1}).to_list(100000)
+    extractions = await db.llm_extractions.find(
+        {"createdAt": {"$gte": start_dt, "$lt": end_dt}},
+        {"_id": 0, "userId": 1, "approxCostUsd": 1}).to_list(100000)
+
+    by_feature: dict = {}
+    per_user: dict = {}
+    for c in calls:
+        cost = float(c.get("approx_cost_usd") or 0)
+        feat = c.get("feature") or "other"
+        f = by_feature.setdefault(feat, {"calls": 0, "costUsd": 0.0})
+        f["calls"] += 1; f["costUsd"] += cost
+        uid = c.get("userId")
+        if uid:
+            u = per_user.setdefault(uid, {"calls": 0, "costUsd": 0.0})
+            u["calls"] += 1; u["costUsd"] += cost
+    imp = by_feature.setdefault("document_import", {"calls": 0, "costUsd": 0.0})
+    for e in extractions:
+        cost = float(e.get("approxCostUsd") or 0)
+        imp["calls"] += 1; imp["costUsd"] += cost
+        uid = e.get("userId")
+        if uid:
+            u = per_user.setdefault(uid, {"calls": 0, "costUsd": 0.0})
+            u["calls"] += 1; u["costUsd"] += cost
+
+    # Classify each spending user by entitlement tier.
+    from routers.billing import _is_intro  # lazy: avoids import cycles
+    tiers = {"intro": 0.0, "pro": 0.0, "free": 0.0}
+    intro_rows = []
+    for uid, u in per_user.items():
+        ent = await db.entitlements.find_one({"userId": uid})
+        status = (ent or {}).get("status")
+        if ent and status == "pro" and _is_intro(ent):
+            tiers["intro"] += u["costUsd"]
+            user_doc = await db.users.find_one({"id": uid}) or await db.users.find_one({"userId": uid}) or {}
+            intro_rows.append({
+                "userId": uid,
+                "email": user_doc.get("email"),
+                "calls": u["calls"],
+                "spentUsd": round(u["costUsd"], 4),
+                # What their $0.99 netted after the store's ~15% small-business cut
+                "estPaidNetUsd": 0.84,
+                "netUsd": round(0.84 - u["costUsd"], 4),
+                "introImportsUsed": int(ent.get("introImportsUsed") or 0),
+            })
+        elif ent and status == "pro":
+            tiers["pro"] += u["costUsd"]
+        else:
+            tiers["free"] += u["costUsd"]
+    intro_rows.sort(key=lambda r: -r["spentUsd"])
+
+    meter = await db.billing_meters.find_one({"month": mk}) or {}
+    total = sum(f["costUsd"] for f in by_feature.values())
+    return {
+        "month": mk,
+        "budgetMeter": {
+            "netNonPayerCostUsd": round(float(meter.get("nonPayerAiCostUsd") or 0), 4),
+            "callsMetered": int(meter.get("nonPayerAiCalls") or 0),
+            "note": "free + intro spend, minus what intro users paid (~$0.84 each)",
+        },
+        "totalAiCostUsd": round(total, 4),
+        "byTierUsd": {k: round(v, 4) for k, v in tiers.items()},
+        "byFeature": {k: {"calls": v["calls"], "costUsd": round(v["costUsd"], 4)}
+                      for k, v in sorted(by_feature.items(), key=lambda kv: -kv[1]["costUsd"])},
+        "introUsers": intro_rows[:200],
+        "caveats": [
+            "costs are estimates from token counts at current model prices",
+            "photo/text parses appear only after the scan-metering fix is deployed",
+        ],
+    }
