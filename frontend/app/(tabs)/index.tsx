@@ -11,6 +11,7 @@ import { getProfile, saveProfile } from '../../src/utils/storage';
 import { getEntitlement } from '../../src/utils/entitlements';
 import { getStoredUser } from '../../src/utils/auth';
 import { toLocalDateString, getLocalDateString } from '../../src/utils/dateHelpers';
+import { extraWorkoutName } from '../../src/utils/extraWorkouts';
 import { logApi, prApi, programApi, painReportApi, readinessApi, weeklyReviewApi, deloadApi, competitionApi, rotationApi, liftsApi, streakApi, badgesApi, questApi, calendarApi, api, profileApi } from '../../src/utils/api';
 import { getPlanBlockInfo } from '../../src/utils/planBlocks';
 import { getTodaySession, getTodayDayName } from '../../src/data/programData';
@@ -790,8 +791,8 @@ export default function Dashboard() {
             }}
           >
             <MaterialCommunityIcons name="check-circle" size={13} color={COLORS.accent} />
-            <Text style={s.extraLoggedText}>
-              Extra workout logged today · {[...new Set(extraToday.map((l: any) => l.exercise).filter(Boolean))].length} exercise(s)
+            <Text style={s.extraLoggedText} numberOfLines={1}>
+              {(extraWorkoutName(extraToday) || 'Extra workout')} logged today · {[...new Set(extraToday.map((l: any) => l.exercise).filter(Boolean))].length} exercise(s)
             </Text>
             <MaterialCommunityIcons name="chevron-right" size={15} color={COLORS.text.muted} />
           </TouchableOpacity>

@@ -991,14 +991,17 @@ export default function TrackerSessionScreen() {
    * - Abandoned mid-session: previously committed sets already in DB — they persist.
    * - createBulk removed: this upsert path fully replaces it.
    */
-  const commitSet = async (exId: string, setId: string): Promise<boolean> => {
+  const commitSet = async (exId: string, setId: string, force = false): Promise<boolean> => {
     const ex = exercises.find(e => e.id === exId);
     const setIdx = ex?.sets.findIndex(s => s.id === setId) ?? -1;
     const set = ex?.sets[setIdx];
     if (!ex || !set || setIdx < 0) return false;
 
-    // Re-open: uncommit locally; DB record stays until a re-commit overwrites it
-    if (set.committed) {
+    // Re-open: uncommit locally; DB record stays until a re-commit overwrites it.
+    // force (used by Finish) skips the toggle and re-sends instead, so a session
+    // renamed AFTER sets were saved still stamps its final name on every set —
+    // the backend upserts by setId, so a re-send is an update, not a duplicate.
+    if (set.committed && !force) {
       setExercises(prev => prev.map(e =>
         e.id === exId
           ? { ...e, sets: e.sets.map(s => s.id === setId ? { ...s, committed: false } : s) }
@@ -1113,25 +1116,26 @@ export default function TrackerSessionScreen() {
   const [finishing, setFinishing] = useState(false);
   const handleFinish = async () => {
     if (finishing) return;
-    const pending: Array<[string, string]> = [];
-    let committedAlready = 0;
+    // Finish re-sends EVERY set that holds values, committed ones included:
+    // the backend upserts by setId, and a re-send carries the session's final
+    // name, so renaming the session after saving sets still sticks.
+    const toSend: Array<[string, string]> = [];
     for (const e of exercises) {
       for (const st of e.sets) {
-        if (st.committed) committedAlready++;
-        else if (hasAnyValue(st, e.prescriptionType)) pending.push([e.id, st.id]);
+        if (st.committed || hasAnyValue(st, e.prescriptionType)) toSend.push([e.id, st.id]);
       }
     }
-    if (pending.length === 0 && committedAlready === 0 && exercises.length > 0) {
+    if (toSend.length === 0 && exercises.length > 0) {
       Alert.alert('Nothing to save yet',
         'Enter at least one number on a set (time, reps, rounds or weight), then tap Finish.');
       return;
     }
     setFinishing(true);
     let allOk = true;
-    for (const [exId, setId] of pending) {
+    for (const [exId, setId] of toSend) {
       // Sequential on purpose: each commit shows its own error, and the
       // backend upserts by setId so re-running after a failure is safe.
-      const ok = await commitSet(exId, setId);
+      const ok = await commitSet(exId, setId, true);
       if (!ok) allOk = false;
     }
     setFinishing(false);
