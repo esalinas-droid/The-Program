@@ -14,7 +14,7 @@ import { Platform } from 'react-native';
 // stay in the RevenueCat dashboard). Fill in once Eric creates the
 // RevenueCat project: Project settings → API keys → "Public app-specific
 // API keys".
-const RC_API_KEY_IOS = '';
+const RC_API_KEY_IOS = 'appl_JvQFDNaXGiTDDPFzvgNyhvxLsYT';
 const RC_API_KEY_ANDROID = '';
 
 let _purchases: any | null | undefined; // undefined = not tried, null = unavailable
