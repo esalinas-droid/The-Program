@@ -11,6 +11,7 @@ import * as Sharing from 'expo-sharing';
 import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { getAuthToken } from '../../src/utils/auth';
+import { extraWorkoutName } from '../../src/utils/extraWorkouts';
 import { setParsedSession } from '../../src/utils/parsedSessionStore';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { GestureDetector, type GestureType } from 'react-native-gesture-handler';
@@ -3578,6 +3579,15 @@ export default function TodayScreen() {
   // every full reload, so its removal must be remembered or it resurrects on
   // close/reopen (Eric, Dec 24). The set-logged count and SESSION COMPLETE
   // state derive from the exercises state, so they follow the filter.
+  // Exercise ids can CHANGE between loads (same reason added sets are keyed by
+  // NAME), and set ids embed the exercise id — so removals are stored as the
+  // set's stable positional key ("s3" from "...-s3" or "...-set-3") under the
+  // exercise's name, with the full id only as a fallback for unparsable ids.
+  const removedSetKey = (setId: string): string => {
+    const m = /-s(?:et-)?(\d+)$/.exec(setId);
+    return m ? `s${m[1]}` : setId;
+  };
+
   const recordRemovedSet = useCallback(async (exName: string, setId: string) => {
     try {
       const todayStr = getLocalDateString();
@@ -3587,8 +3597,9 @@ export default function TodayScreen() {
         const parsed = JSON.parse(raw);
         if (parsed?.date === todayStr && parsed.removedByName) payload = parsed;
       }
+      const key = removedSetKey(setId);
       const list: string[] = payload.removedByName[exName] || [];
-      if (!list.includes(setId)) list.push(setId);
+      if (!list.includes(key)) list.push(key);
       payload.removedByName[exName] = list;
       await AsyncStorage.setItem(REMOVED_SETS_KEY, JSON.stringify(payload));
     } catch { /* non-fatal */ }
@@ -3612,7 +3623,8 @@ export default function TodayScreen() {
         const removed = byName[ex.name];
         if (!removed?.length) return ex;
         const gone = new Set(removed);
-        const kept = ex.sets.filter((s: any) => !gone.has(s.id));
+        const kept = ex.sets.filter((s: any) =>
+          s.id.includes('-added-') || !(gone.has(removedSetKey(s.id)) || gone.has(s.id)));
         return kept.length === ex.sets.length ? ex : { ...ex, sets: kept };
       });
     } catch { return exs; }
@@ -4773,7 +4785,8 @@ export default function TodayScreen() {
                 const removed = byName[ex.name];
                 if (!removed?.length) return ex;
                 const gone = new Set(removed);
-                const kept = ex.sets.filter((s: any) => !gone.has(s.id));
+                const kept = ex.sets.filter((s: any) =>
+                  s.id.includes('-added-') || !(gone.has(removedSetKey(s.id)) || gone.has(s.id)));
                 if (kept.length === ex.sets.length) return ex;
                 changed = true;
                 return { ...ex, sets: kept };
@@ -7527,8 +7540,8 @@ export default function TodayScreen() {
             }}
           >
             <MaterialCommunityIcons name="check-circle" size={13} color={COLORS.accent} />
-            <Text style={s.extraLoggedText}>
-              Extra workout logged today · {[...new Set(extraToday.map((l: any) => l.exercise).filter(Boolean))].length} exercise(s)
+            <Text style={s.extraLoggedText} numberOfLines={1}>
+              {(extraWorkoutName(extraToday) || 'Extra workout')} logged today · {[...new Set(extraToday.map((l: any) => l.exercise).filter(Boolean))].length} exercise(s)
             </Text>
             <MaterialCommunityIcons name="chevron-right" size={15} color={COLORS.text.muted} />
           </TouchableOpacity>

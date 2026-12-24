@@ -794,7 +794,10 @@ export default function TrackerReviewScreen() {
         // Pre-populate title + date from the first entry
         if (fetchedEntries.length > 0) {
           const first = fetchedEntries[0];
-          if (first.sessionTitle) setSessionTitle(first.sessionTitle);
+          // Quick-logger entries store the name as sessionType (no sessionTitle
+          // field), so fall back to it — otherwise an extra workout opened for
+          // review loses its name (Eric, Dec 24).
+          if (first.sessionTitle || first.sessionType) setSessionTitle(first.sessionTitle || first.sessionType);
           if (first.date) {
             const d = new Date(first.date + 'T12:00:00');
             if (!isNaN(d.getTime())) setSelectedDate(d);

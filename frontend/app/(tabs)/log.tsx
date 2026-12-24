@@ -13,6 +13,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS, FONTS, RADIUS, getSessionStyle } from '../../src/constants/theme';
 import { calendarApi, logApi, profileApi, programApi, substitutionApi } from '../../src/utils/api';
 import { getLocalDateString, toLocalDateString } from '../../src/utils/dateHelpers';
+import { extraWorkoutName } from '../../src/utils/extraWorkouts';
 import ExercisePicker, { PickedExercise } from '../../src/components/ExercisePicker';
 import ExerciseActionsSheet, { SessionStateType, ActionExercise } from '../../src/components/ExerciseActionsSheet';
 import AskCoachButton from '../../src/components/AskCoachButton';
@@ -185,7 +186,7 @@ function WeekRing({ completed, total }: { completed: number; total: number }) {
 
 // ── DayCard (Part 1B) ─────────────────────────────────────────────────────────
 function DayCard({
-  day, onPress, swapMode, isFirstSwap, isSecondSwap, hasExtra,
+  day, onPress, swapMode, isFirstSwap, isSecondSwap, hasExtra, extraLabel,
 }: {
   day: WeekDay;
   onPress: () => void;
@@ -193,6 +194,7 @@ function DayCard({
   isFirstSwap: boolean;
   isSecondSwap: boolean;
   hasExtra?: boolean;
+  extraLabel?: string;
 }) {
   const statusColor =
     day.status === 'completed' ? RED :
@@ -232,8 +234,8 @@ function DayCard({
       <Text style={[s.dayNum, { color: isSwapDestination && !isActive ? '#555' : (isActive ? COLORS.text.primary : '#333') }]}>
         {day.dayNum}
       </Text>
-      <Text style={[s.sessionLbl, { color: isActive ? statusColor : (hasExtra ? GOLD : (isSwapDestination ? '#444' : '#333')) }]}>
-        {isActive ? day.sessionLabel : (hasExtra ? 'EXTRA' : 'REST')}
+      <Text style={[s.sessionLbl, { color: isActive ? statusColor : (hasExtra ? GOLD : (isSwapDestination ? '#444' : '#333')) }]} numberOfLines={2}>
+        {isActive ? day.sessionLabel : (hasExtra ? (extraLabel || 'EXTRA').toUpperCase() : 'REST')}
       </Text>
       {/* Rest days are tappable outside move mode: quick-log an extra workout,
           or reopen the one already logged (gold EXTRA label) */}
@@ -1512,6 +1514,7 @@ export default function ScheduleScreen() {
                   isFirstSwap={firstSwap?.date === day.date}
                   isSecondSwap={false}
                   hasExtra={(extraByDate[day.date]?.length ?? 0) > 0}
+                  extraLabel={extraWorkoutName(extraByDate[day.date])}
                 />
               ))}
             </View>
