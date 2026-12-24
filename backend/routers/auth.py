@@ -730,9 +730,57 @@ async def list_users(authorization: Optional[str] = Header(None)):
     }
 
 
+def _render_spend_html(r: dict) -> str:
+    """Phone-readable HTML view of the spend report (?format=html).
+
+    Plain inline-styled page: a browser shows labeled numbers instead of raw
+    JSON. No secrets appear anywhere in the page."""
+    import html as _html
+    def esc(v): return _html.escape(str(v))
+    bm = r["budgetMeter"]
+    feat_rows = "".join(
+        f"<tr><td>{esc(k)}</td><td style='text-align:right'>{v['calls']}</td>"
+        f"<td style='text-align:right'>${v['costUsd']:.2f}</td></tr>"
+        for k, v in r["byFeature"].items()
+    ) or "<tr><td colspan=3>no AI calls this month</td></tr>"
+    user_rows = "".join(
+        f"<tr><td>{esc(u.get('email') or u['userId'][:8])}</td>"
+        f"<td style='text-align:right'>{u['calls']}</td>"
+        f"<td style='text-align:right'>${u['spentUsd']:.2f}</td>"
+        f"<td style='text-align:right;color:{'#0a7' if u['netUsd'] >= 0 else '#c33'}'>${u['netUsd']:.2f}</td>"
+        f"<td style='text-align:right'>{u['introImportsUsed']}</td></tr>"
+        for u in r["introUsers"]
+    ) or "<tr><td colspan=5>no intro users yet</td></tr>"
+    tiers = r["byTierUsd"]
+    caveats = "".join(f"<li>{esc(c)}</li>" for c in r["caveats"])
+    th = "text-align:left;border-bottom:1px solid #ccc;padding:6px 8px"
+    return f"""<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI spend — {esc(r['month'])}</title></head>
+<body style="font-family:-apple-system,Segoe UI,sans-serif;margin:16px;color:#222">
+<h2 style="margin:0 0 2px">AI spend — {esc(r['month'])}</h2>
+<p style="margin:4px 0 16px;color:#666">All AI costs this month: <b>${r['totalAiCostUsd']:.2f}</b></p>
+<div style="border:1px solid #ddd;border-radius:10px;padding:12px;margin-bottom:16px">
+  <b>Budget meter</b> (free + intro spend, minus what intro users paid)<br>
+  Net cost: <b>${bm['netNonPayerCostUsd']:.2f}</b> &middot; {bm['callsMetered']} metered calls<br>
+  By tier: intro ${tiers.get('intro', 0):.2f} &middot; pro ${tiers.get('pro', 0):.2f} &middot; free ${tiers.get('free', 0):.2f}
+</div>
+<h3 style="margin:0 0 6px">Cost by feature</h3>
+<table style="border-collapse:collapse;width:100%;margin-bottom:16px">
+<tr><th style="{th}">Feature</th><th style="{th};text-align:right">Calls</th><th style="{th};text-align:right">Cost</th></tr>
+{feat_rows}</table>
+<h3 style="margin:0 0 6px">Intro users ($0.99 first month)</h3>
+<p style="margin:0 0 6px;color:#666;font-size:13px">"Net" = the ~$0.84 their payment netted, minus their AI cost. Green means they're profitable.</p>
+<table style="border-collapse:collapse;width:100%;margin-bottom:16px;font-size:13px">
+<tr><th style="{th}">User</th><th style="{th};text-align:right">Calls</th><th style="{th};text-align:right">Spent</th><th style="{th};text-align:right">Net</th><th style="{th};text-align:right">Imports</th></tr>
+{user_rows}</table>
+<p style="color:#888;font-size:12px">Notes:</p><ul style="color:#888;font-size:12px;margin-top:0">{caveats}</ul>
+</body></html>"""
+
+
 @admin_router.get("/ai-spend")
 async def ai_spend_report(month: Optional[str] = None,
                           key: Optional[str] = None,
+                          format: Optional[str] = None,
                           authorization: Optional[str] = Header(None)):
     """Admin-only AI spend report (Eric, Dec 23) — phone-readable JSON.
 
@@ -820,7 +868,7 @@ async def ai_spend_report(month: Optional[str] = None,
 
     meter = await db.billing_meters.find_one({"month": mk}) or {}
     total = sum(f["costUsd"] for f in by_feature.values())
-    return {
+    report = {
         "month": mk,
         "budgetMeter": {
             "netNonPayerCostUsd": round(float(meter.get("nonPayerAiCostUsd") or 0), 4),
@@ -837,3 +885,7 @@ async def ai_spend_report(month: Optional[str] = None,
             "photo/text parses appear only after the scan-metering fix is deployed",
         ],
     }
+    if (format or "").strip().lower() == "html":
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse(_render_spend_html(report))
+    return report
