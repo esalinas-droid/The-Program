@@ -3203,7 +3203,13 @@ export default function TodayScreen() {
         const todayStr = getLocalDateString();
         const resp: any = await logApi.listWithLimit({ startDate: todayStr, endDate: todayStr });
         const all: any[] = Array.isArray(resp) ? resp : (resp?.logs || []);
-        if (alive) setExtraToday(all.filter((l: any) => (l.week ?? 1) === 0));
+        const extras = all.filter((l: any) => (l.week ?? 1) === 0);
+        if (alive) setExtraToday(extras);
+        // Eric, Dec 24: once something is logged on a rest day the reminder's
+        // job is done — drop today's one-time reminder and today's firing of
+        // the standing one. (Runs after render, so the suppressor below is
+        // initialized by the time this executes.)
+        if (alive && extras.length > 0) await suppressRestRemindersForToday();
       } catch { if (alive) setExtraToday([]); }
     })();
     return () => { alive = false; };
@@ -5363,7 +5369,10 @@ export default function TodayScreen() {
   // nudge even if the app stays closed. Rest weekdays come from the week's
   // calendar events (a weekday with no plan session); the set is re-derived
   // once a day on Today load so plan changes are picked up.
-  const scheduleStandingRestReminders = async (hour: number, minute: number, label: string, silent = false) => {
+  // skipJsDay (JS getDay(), 0=Sun…6=Sat): leave that weekday out of this
+  // scheduling round — used to silence today's firing once something is
+  // already logged; the daily resync restores the full set tomorrow.
+  const scheduleStandingRestReminders = async (hour: number, minute: number, label: string, silent = false, skipJsDay: number | null = null) => {
     try {
       const ok = await requestNotificationPermissions();
       if (!ok) {
@@ -5396,6 +5405,7 @@ export default function TodayScreen() {
       const ids: string[] = [];
       for (let jsDay = 0; jsDay <= 6; jsDay++) {
         if (planWeekdays.has(jsDay)) continue; // training day
+        if (skipJsDay !== null && jsDay === skipJsDay) continue; // already logged today
         const id = await Notifications.scheduleNotificationAsync({
           content: {
             title: 'Active rest day',
@@ -5411,12 +5421,42 @@ export default function TodayScreen() {
         ids.push(id);
       }
       const restCount = 7 - planWeekdays.size;
-      await AsyncStorage.setItem(STANDING_REST_KEY, JSON.stringify({ hour, minute, label, ids, lastSync: getLocalDateString() }));
+      await AsyncStorage.setItem(STANDING_REST_KEY, JSON.stringify({
+        hour, minute, label, ids, lastSync: getLocalDateString(),
+        ...(skipJsDay !== null ? { skippedFor: getLocalDateString() } : {}),
+      }));
       setStandingRestLabel(label);
       if (!silent) Alert.alert('Standing reminder set', `Every rest day (${restCount} day${restCount === 1 ? '' : 's'} this week) at ${label}.`);
     } catch (err) {
       console.warn('[Today] Standing rest reminder failed:', err);
     }
+  };
+
+  // Once the athlete has logged something today, today's reminders are moot:
+  // cancel the one-time one, and re-schedule the standing set without today's
+  // weekday (restored by tomorrow's daily resync). Idempotent per day.
+  const suppressRestRemindersForToday = async () => {
+    const todayStr = getLocalDateString();
+    try {
+      const rawOnce = await AsyncStorage.getItem(REST_REMINDER_KEY);
+      if (rawOnce) {
+        const parsed = JSON.parse(rawOnce);
+        if (parsed?.date === todayStr) {
+          try { await Notifications.cancelScheduledNotificationAsync(parsed.id); } catch {}
+          await AsyncStorage.removeItem(REST_REMINDER_KEY);
+          setRestReminderLabel(null);
+        }
+      }
+    } catch {}
+    try {
+      const rawStanding = await AsyncStorage.getItem(STANDING_REST_KEY);
+      if (rawStanding) {
+        const parsed = JSON.parse(rawStanding);
+        if (parsed?.label && parsed?.skippedFor !== todayStr) {
+          await scheduleStandingRestReminders(parsed.hour, parsed.minute, parsed.label, true, new Date().getDay());
+        }
+      }
+    } catch {}
   };
 
   const cancelStandingRestReminders = async (clearLabel = true) => {
@@ -7701,7 +7741,12 @@ export default function TodayScreen() {
 
             {/* One-time rest-day reminder (today) */}
             <Text style={{ fontSize: 11, fontWeight: '800', letterSpacing: 1.1, color: COLORS.text.muted, marginTop: SPACING.lg }}>REMIND ME TODAY</Text>
-            {restReminderLabel ? (
+            {extraToday.length > 0 ? (
+              <View style={{ marginTop: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <MaterialCommunityIcons name="check" size={15} color={COLORS.text.muted} />
+                <Text style={{ flex: 1, fontSize: 12, color: COLORS.text.muted }}>Something's already logged today — no reminder needed.</Text>
+              </View>
+            ) : restReminderLabel ? (
               <TouchableOpacity
                 onPress={cancelRestReminder}
                 style={{ marginTop: 8, padding: 10, borderRadius: 8, backgroundColor: '#1A2430', borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', alignItems: 'center', gap: 8 }}
