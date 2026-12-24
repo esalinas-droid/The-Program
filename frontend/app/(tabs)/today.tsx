@@ -3355,6 +3355,7 @@ export default function TodayScreen() {
   const SET_VALUES_KEY      = 'today_set_values';
   const LOGGED_SETS_KEY     = 'today_logged_sets';
   const ADDED_SETS_KEY      = 'today_added_sets';
+  const REMOVED_SETS_KEY    = 'today_removed_sets'; // prescribed sets removed today (Eric, Dec 24)
   const FINISHED_DATE_KEY   = 'today_finished_date';           // program-mode finish
   const TRACKER_FINISHED_DATE_KEY = 'tracker_finished_date';    // tracker-mode finish
   const FIELD_OVERRIDES_KEY = 'today_field_overrides'; // P2b: "just today" field choices
@@ -3569,6 +3570,52 @@ export default function TodayScreen() {
     } catch (err) {
       console.warn('[Today] FAILED to save added sets:', err);
     }
+  }, []);
+
+  // ── Removed PRESCRIBED sets (per-day, keyed by exercise NAME like added sets).
+  // Removing an ADDED set needs no record — the added-sets persistence
+  // recomputes from state — but a prescribed set is rebuilt from the plan on
+  // every full reload, so its removal must be remembered or it resurrects on
+  // close/reopen (Eric, Dec 24). The set-logged count and SESSION COMPLETE
+  // state derive from the exercises state, so they follow the filter.
+  const recordRemovedSet = useCallback(async (exName: string, setId: string) => {
+    try {
+      const todayStr = getLocalDateString();
+      const raw = await AsyncStorage.getItem(REMOVED_SETS_KEY);
+      let payload: any = { date: todayStr, removedByName: {} };
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.date === todayStr && parsed.removedByName) payload = parsed;
+      }
+      const list: string[] = payload.removedByName[exName] || [];
+      if (!list.includes(setId)) list.push(setId);
+      payload.removedByName[exName] = list;
+      await AsyncStorage.setItem(REMOVED_SETS_KEY, JSON.stringify(payload));
+    } catch { /* non-fatal */ }
+  }, []);
+
+  // Reads today's removed-set record and drops those sets from a freshly built
+  // exercise list. Matches by set id (which embeds the exercise id), under the
+  // exercise's name key — same convention as the added-sets store. Clears the
+  // key itself when it is from another day.
+  const applyRemovedSets = useCallback(async (exs: any[]): Promise<any[]> => {
+    try {
+      const raw = await AsyncStorage.getItem(REMOVED_SETS_KEY);
+      if (!raw) return exs;
+      const parsed = JSON.parse(raw);
+      if (parsed?.date !== getLocalDateString() || !parsed?.removedByName) {
+        await AsyncStorage.removeItem(REMOVED_SETS_KEY);
+        return exs;
+      }
+      const byName: Record<string, string[]> = parsed.removedByName;
+      return exs.map((ex: any) => {
+        const removed = byName[ex.name];
+        if (!removed?.length) return ex;
+        const gone = new Set(removed);
+        const kept = ex.sets.filter((s: any) => !gone.has(s.id));
+        return kept.length === ex.sets.length ? ex : { ...ex, sets: kept };
+      });
+    } catch { return exs; }
   }, []);
 
   // Adjust / Add-Exercise modal
@@ -4002,7 +4049,7 @@ export default function TodayScreen() {
           // NOTE: ADDED_EXERCISES_KEY is intentionally NOT wiped here — it carries
           // its own date and must survive a cold start even when the user added an
           // exercise but logged no sets (so LOGGED_SETS_KEY never got written).
-          await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, FINISHED_DATE_KEY, TRACKER_FINISHED_DATE_KEY, FIELD_OVERRIDES_KEY]);
+          await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, REMOVED_SETS_KEY, FINISHED_DATE_KEY, TRACKER_FINISHED_DATE_KEY, FIELD_OVERRIDES_KEY]);
           setSetValues({});
         } else {
           // Same-day data — restore both setValues and loggedSets.
@@ -4424,7 +4471,7 @@ export default function TodayScreen() {
 
       // ── Step F: Clear stale AsyncStorage data when a new workout day starts ──
       if (lastLoadDate.current && lastLoadDate.current !== todayStr) {
-        await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, FINISHED_DATE_KEY, TRACKER_FINISHED_DATE_KEY, ADDED_EXERCISES_KEY, SWAPS_KEY]).catch(() => {});
+        await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, REMOVED_SETS_KEY, FINISHED_DATE_KEY, TRACKER_FINISHED_DATE_KEY, ADDED_EXERCISES_KEY, SWAPS_KEY]).catch(() => {});
         setSetValues({});
         setLoggedSets(new Set());
         setLogEntryIds({});
@@ -4583,6 +4630,9 @@ export default function TodayScreen() {
             console.warn('[Today] Failed to apply skip list:', err);
           }
 
+          // ── Drop prescribed sets the athlete removed today ────────────────
+          exsWithAdded = await applyRemovedSets(exsWithAdded);
+
           setExercises(exsWithAdded);
           // Expand only the first exercise by default
           setExpanded(new Set([exsWithAdded[0].id]));
@@ -4705,6 +4755,34 @@ export default function TodayScreen() {
         }
       } catch (err) { console.warn('[Today] Path-independent added-exercise restore failed:', err); }
       addedExercisesRestored.current = true;  // a restore attempt ran → persist may now prune
+
+      // ── Path-independent: drop prescribed sets the athlete removed today ────
+      // Covers the legacy/API-failure template too, so a removed set stays
+      // removed whichever build path rendered the session.
+      try {
+        const rawRemoved = await AsyncStorage.getItem(REMOVED_SETS_KEY);
+        if (rawRemoved) {
+          const parsedRm = JSON.parse(rawRemoved);
+          if (parsedRm?.date !== todayStr || !parsedRm?.removedByName) {
+            await AsyncStorage.removeItem(REMOVED_SETS_KEY);
+          } else {
+            const byName: Record<string, string[]> = parsedRm.removedByName;
+            setExercises(prev => {
+              let changed = false;
+              const next = prev.map((ex: any) => {
+                const removed = byName[ex.name];
+                if (!removed?.length) return ex;
+                const gone = new Set(removed);
+                const kept = ex.sets.filter((s: any) => !gone.has(s.id));
+                if (kept.length === ex.sets.length) return ex;
+                changed = true;
+                return { ...ex, sets: kept };
+              });
+              return changed ? next : prev;
+            });
+          }
+        }
+      } catch (err) { console.warn('[Today] Removed-sets restore failed:', err); }
 
       // ── Restore today's exercise swaps (date-guarded) ────────────────────────
       // Merge with in-memory state LAST so a swap made just before this rebuild
@@ -5487,6 +5565,13 @@ export default function TodayScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     const wasLogged = loggedSets.has(setId);
     setLoggedSets(prev => { const next = new Set(prev); next.delete(setId); return next; });
+    // A removed PRESCRIBED set must be remembered, or the plan rebuild brings
+    // it back on close/reopen. Added-set removals need no record: the
+    // added-sets persistence recomputes from state.
+    if (!setId.includes('-added-')) {
+      const exName = exercises.find(e => e.id === exId)?.name;
+      if (exName) recordRemovedSet(exName, setId);
+    }
     // Pure state update — persistence handled by the exercises useEffect (Fix 2+3)
     setExercises(prev => prev.map(e =>
       e.id !== exId ? e : { ...e, sets: e.sets.filter(s => s.id !== setId) }
