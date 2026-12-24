@@ -270,7 +270,7 @@ function DayCard({
 
 // ── SessionHistoryCard (Reworked — all sessions expandable with exercise rows) ─
 function SessionHistoryCard({
-  card, expanded, onToggle, onGoToSession, todayStr, todaySessionDone,
+  card, expanded, onToggle, onGoToSession, todayStr, todaySessionDone, restoredAdded,
 }: {
   card: SessionCard;
   expanded: boolean;
@@ -278,6 +278,10 @@ function SessionHistoryCard({
   onGoToSession: () => void;
   todayStr: string;
   todaySessionDone?: boolean;
+  /** Exercises added to this day's session in earlier app sessions (from the
+      server's substitution log) — without these, an added exercise vanished
+      on the next reload (Eric, Dec 24). */
+  restoredAdded?: Array<{ name: string; category: string }>;
 }) {
   const pulseAnim = useRef(new Animated.Value(0.3)).current;
   const style      = getSessionStyle(card.sessionType);
@@ -354,7 +358,18 @@ function SessionHistoryCard({
     } catch {}
   };
 
-  // Build display exercise list (plan exercises + local additions)
+  // Build display exercise list (plan exercises + restored + local additions).
+  // Restored adds come from the server's substitution log; locals are this
+  // app-session's new adds. Dedupe by name so a just-added exercise isn't
+  // doubled once the restore also carries it.
+  const planNames = new Set(card.exercises.map((ex: any) => (ex.name || '').toLowerCase()));
+  const allAdded: Array<{ name: string; category: string }> = [];
+  for (const ex of [...(restoredAdded || []), ...localAdded]) {
+    const n = (ex.name || '').trim();
+    if (!n || planNames.has(n.toLowerCase())) continue;
+    if (allAdded.some(a => a.name.toLowerCase() === n.toLowerCase())) continue;
+    allAdded.push({ name: n, category: ex.category || '' });
+  }
   const displayExercises = [
     ...card.exercises.map((ex: any) => {
       const key = ex.exerciseId || ex.name;
@@ -367,7 +382,7 @@ function SessionHistoryCard({
         note: localNotes[key], isAdded: false,
       };
     }),
-    ...localAdded.map((ex, i) => ({
+    ...allAdded.map((ex, i) => ({
       exerciseId: `added-${i}`, name: ex.name, category: ex.category,
       prescription: '', targetSets: [], order: 999,
       displayName: ex.name, displayCategory: ex.category,
@@ -951,6 +966,8 @@ export default function ScheduleScreen() {
   const [weekDays,     setWeekDays]     = useState<WeekDay[]>([]);
   // Extra workouts (week-0 quick-logger entries) by date, for badges + tap-through
   const [extraByDate,  setExtraByDate]  = useState<Record<string, any[]>>({});
+  // Exercises added to a day's session (substitution log, reason user_added)
+  const [addedByDate,  setAddedByDate]  = useState<Record<string, Array<{ name: string; category: string }>>>({});
   const [sessions,     setSessions]     = useState<SessionCard[]>([]);
   const [weekStats,    setWeekStats]    = useState<WeekStats>({ sessionsCompleted: 0, totalPlanned: 0, volume: 0, avgEffort: 0 });
   const [weekInfo,     setWeekInfo]     = useState({ weekNumber: 1, phaseName: '', blockName: '' });
@@ -1047,7 +1064,7 @@ export default function ScheduleScreen() {
       const startDate  = weekDates[0];
       const endDate    = weekDates[6];
 
-      const [evResp, logsResp] = await Promise.all([
+      const [evResp, logsResp, subsResp] = await Promise.all([
         calendarApi.getEvents(startDate, endDate).catch((err: any) => {
           console.warn('[Schedule] Calendar fetch FAILED:', err?.message || err);
           return { events: [] };
@@ -1056,7 +1073,21 @@ export default function ScheduleScreen() {
           console.warn('[Schedule] Log fetch FAILED:', err?.message || err);
           return [];
         }),
+        // Exercises added to sessions persist as substitution-log rows with
+        // reason 'user_added' — restore them so an add survives reloads.
+        substitutionApi.list().catch(() => []),
       ]);
+
+      const addedMap: Record<string, Array<{ name: string; category: string }>> = {};
+      for (const sub of (Array.isArray(subsResp) ? subsResp : [])) {
+        if (sub?.reason !== 'user_added' || !sub?.date || !sub?.replacementExercise) continue;
+        if (sub.date < startDate || sub.date > endDate) continue;
+        if (!addedMap[sub.date]) addedMap[sub.date] = [];
+        if (!addedMap[sub.date].some(a => a.name === sub.replacementExercise)) {
+          addedMap[sub.date].push({ name: sub.replacementExercise, category: '' });
+        }
+      }
+      setAddedByDate(addedMap);
 
       // On current week, check if today's session is formally done.
       // Finishing a session deliberately never changes the stored session, so
@@ -1124,7 +1155,11 @@ export default function ScheduleScreen() {
 
       // ── Calendar grid ────────────────────────────────────────────────────────
       const days: WeekDay[] = weekDates.map((date, i) => {
-        const ev = events.find((e: any) => e.date === date);
+        // kind 'logged' = a synthetic event the server builds from logged
+        // workouts (quick-logger extras included). It is NOT a plan session:
+        // without this guard an extra workout turned a rest day into a TRAIN
+        // day and hid the gold EXTRA/name tile (Eric, Dec 24).
+        const ev = events.find((e: any) => e.date === date && e.kind !== 'logged');
         const status = getDayStatus(date, today, logsByDate, !!ev, ev?.sessionType, completedSessionTypes);
         return {
           date,
@@ -1142,14 +1177,24 @@ export default function ScheduleScreen() {
       const cards: SessionCard[] = events.map((ev: any) => {
         const status   = getDayStatus(ev.date, today, logsByDate, true, ev.sessionType, completedSessionTypes);
         const dayLogs  = logsByDate[ev.date] || [];
-        const exNames  = (ev.exercises || []).map((e: any) => e.name || '').filter(Boolean);
+        // Synthetic 'logged' events carry exercises as plain STRINGS (names),
+        // plan events as objects — normalize, or the card renders blank rows.
+        const exObjs   = (ev.exercises || []).map((e: any) =>
+          typeof e === 'string' ? { name: e, category: '', prescription: '' } : e);
+        const exNames  = exObjs.map((e: any) => e.name || '').filter(Boolean);
+        // A quick-logger session's server event is named "Logged Workout"
+        // (older entries lack a stored title) — use the name from the day's
+        // own extra logs when we have one.
+        const title    = ev.kind === 'logged'
+          ? (extraWorkoutName(extraLogs[ev.date]) || ev.sessionType || 'Logged Workout')
+          : (ev.sessionType || '');
         return {
           date:          ev.date,
           dateLabel:     formatDate(ev.date),
-          sessionType:   ev.sessionType || '',
+          sessionType:   title,
           status,
           exerciseNames: exNames,
-          exercises:     ev.exercises || [],
+          exercises:     exObjs,
           logEntries:    dayLogs,
           weekNumber:    ev.weekNumber || 1,
           phaseName:     ev.phaseName  || '',
@@ -1547,6 +1592,7 @@ export default function ScheduleScreen() {
                 <SessionHistoryCard
                   key={`${card.date}-${idx}`}
                   card={card}
+                  restoredAdded={addedByDate[card.date]}
                   expanded={expandedCard === card.date}
                   onToggle={() => setExpandedCard(expandedCard === card.date ? null : card.date)}
                   onGoToSession={() => {

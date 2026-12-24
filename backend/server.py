@@ -2385,7 +2385,12 @@ async def get_calendar_events(
                 if d not in logged_date_to_types:
                     logged_date_to_types[d] = set()
                 logged_date_to_types[d].add(st)
-        _title = lg.get("sessionTitle") or "Logged Workout"
+        # Week-0 quick-logger entries carry the chosen name in sessionType
+        # (older ones never stored sessionTitle) — fall back to it so the
+        # Schedule names the session instead of saying "Logged Workout".
+        _title = (lg.get("sessionTitle")
+                  or (lg.get("sessionType") if lg.get("week") == 0 else None)
+                  or "Logged Workout")
         _names = logged_by_date.setdefault(d, {}).setdefault(_title, [])
         _ex = lg.get("exercise")
         if _ex and _ex not in _names:
@@ -2861,6 +2866,10 @@ async def tracker_commit_set(
         "week": 0,                  # sentinel: 0 = free-mode / tracker
         "day": "Free Session",
         "sessionType": body.sessionTitle,
+        # Calendar's synthetic "logged" events are titled from sessionTitle;
+        # without it a quick-logged session showed as "Logged Workout" on the
+        # Schedule however it was named (Eric, Dec 24).
+        "sessionTitle": body.sessionTitle,
         "exercise": body.exercise,
         "sets": 1,
         "setIndex": body.setIndex,

@@ -4866,7 +4866,10 @@ export default function TodayScreen() {
           setWarmupFocus(wu.sessionFocus || 'upper');
           setWarmupDuration(wu.duration || '');
           // P1: route warm-up drills into unified exercises array as category='warmup'
-          const warmupExs = convertWarmupDrillsToExercises(parsed);
+          // Removed-sets filter applies here too: this merge REPLACES the warmup
+          // exercises wholesale on every load, which silently resurrected a
+          // removed warm-up set (Eric, Dec 24).
+          const warmupExs = await applyRemovedSets(convertWarmupDrillsToExercises(parsed));
           if (warmupExs.length > 0) {
             setExercises(prev => {
               const withoutWarmupApi = prev.filter(e => !e.id.startsWith('warmup-api-'));
@@ -4886,8 +4889,8 @@ export default function TodayScreen() {
           setWarmupTitle('Warm-Up Drills');
           setWarmupFocus('upper');
           setWarmupDuration('');
-          // P1: also route fallback drills into exercises
-          const fallbackExs = convertWarmupDrillsToExercises(fallback);
+          // P1: also route fallback drills into exercises (removed-sets filtered)
+          const fallbackExs = await applyRemovedSets(convertWarmupDrillsToExercises(fallback));
           if (fallbackExs.length > 0) {
             setExercises(prev => {
               const withoutWarmupApi = prev.filter(e => !e.id.startsWith('warmup-api-'));
@@ -4985,7 +4988,7 @@ export default function TodayScreen() {
   // ── Warm-up reload handler (lifted from WarmupDrillsCard inline prop) ────────
   const handleWarmupReload = useCallback(() => {
     setWarmupIsFromApi(false);
-    warmupApi.getToday().then(wu => {
+    warmupApi.getToday().then(async wu => {
       const parsed = parseWarmupDrillsFromSteps(wu.steps || []);
       const generic = parsed.length === 0 || parsed.every(d => isGenericWarmupName(d.name));
       setWarmupDrills(parsed);
@@ -4994,8 +4997,9 @@ export default function TodayScreen() {
       setWarmupTitle(wu.title || 'Warm-Up Drills');
       setWarmupFocus(wu.sessionFocus || 'upper');
       setWarmupDuration(wu.duration || '');
-      // P1: also refresh exercises
-      const warmupExs = convertWarmupDrillsToExercises(parsed);
+      // P1: also refresh exercises (removed-sets filtered — this merge replaces
+      // the warmup exercises wholesale and would resurrect removed sets)
+      const warmupExs = await applyRemovedSets(convertWarmupDrillsToExercises(parsed));
       if (warmupExs.length > 0) {
         setExercises(prev => {
           const withoutWarmupApi = prev.filter(e => !e.id.startsWith('warmup-api-'));
@@ -5003,7 +5007,7 @@ export default function TodayScreen() {
         });
       }
     }).catch(() => { /* stay on fallback */ });
-  }, []);
+  }, [applyRemovedSets]);
 
   // ── Readiness submit handler ─────────────────────────────────────────────────
   const handleReadinessSubmit = async (data: { sleepQuality: number; soreness: number; moodEnergy: number }) => {

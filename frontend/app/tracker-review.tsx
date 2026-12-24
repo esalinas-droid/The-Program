@@ -243,6 +243,13 @@ function buildEntries(
           // Per-set unit (edit mode) wins; otherwise stamp the athlete's profile unit
           // so kg sessions aren't stored unitless and read back as pounds.
           entry.weightUnit = set.weightUnit || defaultWeightUnit;
+          // Conditioning duration (emom/amrap/for_time): write it back out in
+          // seconds, like the quick logger stores it, or edits erase it.
+          if (ex.prescriptionType !== 'weighted' && set.duration) {
+            const d = parseFloat(set.duration) || 0;
+            entry.duration = (set.durationUnit || 'min') === 'min' ? d * 60 : d;
+            entry.unit     = set.durationUnit || 'min';
+          }
           break;
         case 'timed':
           entry.duration = parseFloat(set.duration) || 0;
@@ -310,6 +317,17 @@ function logsToExercises(logs: any[]): SessionExercise[] {
         set.weight = log.weight != null && log.weight !== 0 ? String(log.weight) : '';
         set.reps   = log.reps   != null && log.reps   !== 0 ? String(log.reps)   : '';
         set.rpe    = log.rpe    != null && log.rpe    !== 0 ? String(log.rpe)    : '';
+        // Conditioning types also carry a duration (stored in seconds) —
+        // carry it through the edit round-trip or Save changes erases it.
+        if (pt !== 'weighted' && log.duration != null && log.duration !== 0) {
+          if ((log.unit || 'min') === 'min') {
+            set.duration     = String(Math.round(log.duration / 60));
+            set.durationUnit = 'min';
+          } else {
+            set.duration     = String(log.duration);
+            set.durationUnit = 'sec';
+          }
+        }
         break;
       case 'timed':
         if (log.unit === 'min' && log.duration != null) {
