@@ -12,6 +12,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { getAuthToken } from '../../src/utils/auth';
 import { extraWorkoutName } from '../../src/utils/extraWorkouts';
+import { requestNotificationPermissions } from '../../src/utils/notifications';
 import { setParsedSession } from '../../src/utils/parsedSessionStore';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { GestureDetector, type GestureType } from 'react-native-gesture-handler';
@@ -3158,6 +3159,24 @@ export default function TodayScreen() {
   // Extra workouts (week-0 quick-logger entries) logged for today — one small
   // line under the coach note in program mode; purely additive.
   const [extraToday, setExtraToday] = useState<any[]>([]);
+  // Rest-day screen: show the other-day session only on explicit request,
+  // and remember today's rest-day reminder time (label like "3:00 PM").
+  const [showRestPreview, setShowRestPreview] = useState(false);
+  const [restReminderLabel, setRestReminderLabel] = useState<string | null>(null);
+  useEffect(() => {
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem('today_rest_reminder');
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed?.date === getLocalDateString() && parsed?.label) {
+          setRestReminderLabel(parsed.label);
+        } else {
+          await AsyncStorage.removeItem('today_rest_reminder');
+        }
+      } catch {}
+    })();
+  }, []);
   useFocusEffect(useCallback(() => {
     let alive = true;
     (async () => {
@@ -3357,6 +3376,7 @@ export default function TodayScreen() {
   const LOGGED_SETS_KEY     = 'today_logged_sets';
   const ADDED_SETS_KEY      = 'today_added_sets';
   const REMOVED_SETS_KEY    = 'today_removed_sets'; // prescribed sets removed today (Eric, Dec 24)
+  const REST_REMINDER_KEY   = 'today_rest_reminder'; // rest-day activity reminder {id, date, label}
   const FINISHED_DATE_KEY   = 'today_finished_date';           // program-mode finish
   const TRACKER_FINISHED_DATE_KEY = 'tracker_finished_date';    // tracker-mode finish
   const FIELD_OVERRIDES_KEY = 'today_field_overrides'; // P2b: "just today" field choices
@@ -5266,6 +5286,56 @@ export default function TodayScreen() {
     return null;
   })();
   const isOtherDayPreview = !!sessionDayLabel && sessionDayLabel !== todayName.toLowerCase();
+  // Rest-day screen (Eric, Dec 24): on a plan rest day Today shows a rest
+  // card — recovery copy, quick ways to log cardio / light work / stretching
+  // (the existing extra-workout logger), an optional phone reminder — instead
+  // of presenting another day's session as today's. The real session stays
+  // one tap away as an explicit preview.
+  const restDayActive = isOtherDayPreview && !showRestPreview;
+
+  const scheduleRestReminder = async (hour: number, label: string) => {
+    try {
+      const ok = await requestNotificationPermissions();
+      if (!ok) {
+        Alert.alert('Notifications are off', 'Enable notifications for The Program in your phone settings to get rest-day reminders.');
+        return;
+      }
+      const when = new Date();
+      when.setHours(hour, 0, 0, 0);
+      if (when.getTime() <= Date.now()) {
+        Alert.alert('That time has passed', 'Pick a later time today.');
+        return;
+      }
+      // One rest-day reminder at a time — replace any earlier one.
+      const prev = await AsyncStorage.getItem(REST_REMINDER_KEY);
+      if (prev) {
+        try { await Notifications.cancelScheduledNotificationAsync(JSON.parse(prev).id); } catch {}
+      }
+      const id = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: 'Rest-day activity',
+          body: 'Time for your cardio, light work or stretching — log it in The Program.',
+          sound: true,
+        },
+        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: when } as any,
+      });
+      await AsyncStorage.setItem(REST_REMINDER_KEY, JSON.stringify({ id, date: getLocalDateString(), label }));
+      setRestReminderLabel(label);
+    } catch (err) {
+      console.warn('[Today] Rest reminder failed:', err);
+    }
+  };
+
+  const cancelRestReminder = async () => {
+    try {
+      const prev = await AsyncStorage.getItem(REST_REMINDER_KEY);
+      if (prev) {
+        try { await Notifications.cancelScheduledNotificationAsync(JSON.parse(prev).id); } catch {}
+        await AsyncStorage.removeItem(REST_REMINDER_KEY);
+      }
+      setRestReminderLabel(null);
+    } catch {}
+  };
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
   // Audit Bug #8 fix: exerciseName and set were typed as optional, but the
@@ -7426,6 +7496,92 @@ export default function TodayScreen() {
         }
       >
 
+        {restDayActive && (
+          <View style={{ marginHorizontal: SPACING.lg, marginTop: SPACING.md }}>
+            {/* ── REST DAY CARD ── */}
+            <Text style={s.contextLine}>{blockLabel}  ·  WEEK {week}</Text>
+            <Text style={[s.sessionTitle, { marginTop: 4 }]}>Rest Day</Text>
+            <Text style={{ fontSize: 13, color: COLORS.text.muted, marginTop: 6, lineHeight: 19 }}>
+              No session scheduled for {todayName}. Recovery is part of the program — easy movement is optional, not owed.
+            </Text>
+
+            {extraToday.length > 0 && (
+              <TouchableOpacity
+                testID="rest-day-extra-line"
+                onPress={() => {
+                  const ids = extraToday.map((l: any) => l.id || l._id).filter(Boolean);
+                  router.push({ pathname: '/tracker-review', params: { editingLogIds: JSON.stringify(ids) } } as any);
+                }}
+                style={{ marginTop: SPACING.md, padding: 10, borderRadius: 8, backgroundColor: COLORS.accent + '14', borderWidth: 1, borderColor: COLORS.accent + '55', flexDirection: 'row', alignItems: 'center', gap: 8 }}
+              >
+                <MaterialCommunityIcons name="check-circle-outline" size={15} color={COLORS.accent} />
+                <Text style={{ flex: 1, fontSize: 12, color: COLORS.accent }}>
+                  {(extraWorkoutName(extraToday) || 'Extra workout')} logged today · {new Set(extraToday.map((l: any) => l.exercise)).size} exercise(s)
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {/* Log a rest-day activity — routes into the extra-workout logger */}
+            <Text style={{ fontSize: 11, fontWeight: '800', letterSpacing: 1.1, color: COLORS.text.muted, marginTop: SPACING.lg }}>LOG SOMETHING LIGHT</Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+              {([
+                { label: 'Cardio',        icon: 'run' },
+                { label: 'Light workout', icon: 'dumbbell' },
+                { label: 'Stretching',    icon: 'meditation' },
+              ] as const).map(opt => (
+                <TouchableOpacity
+                  key={opt.label}
+                  onPress={() => router.push({ pathname: '/tracker-session', params: { date: getLocalDateString(), title: opt.label } } as any)}
+                  style={{ flex: 1, alignItems: 'center', paddingVertical: 12, borderRadius: 10, borderWidth: 1, borderColor: COLORS.accent + '66', backgroundColor: COLORS.accent + '10' }}
+                >
+                  <MaterialCommunityIcons name={opt.icon as any} size={18} color={COLORS.accent} />
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.accent, marginTop: 4, textAlign: 'center' }}>{opt.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* Rest-day reminder */}
+            <Text style={{ fontSize: 11, fontWeight: '800', letterSpacing: 1.1, color: COLORS.text.muted, marginTop: SPACING.lg }}>REMIND ME TODAY</Text>
+            {restReminderLabel ? (
+              <TouchableOpacity
+                onPress={cancelRestReminder}
+                style={{ marginTop: 8, padding: 10, borderRadius: 8, backgroundColor: '#1A2430', borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', alignItems: 'center', gap: 8 }}
+              >
+                <MaterialCommunityIcons name="bell-check-outline" size={15} color="#5B9CF5" />
+                <Text style={{ flex: 1, fontSize: 12, color: '#5B9CF5' }}>Reminder set for {restReminderLabel} — tap to cancel.</Text>
+              </TouchableOpacity>
+            ) : (
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                {([
+                  { hour: 12, label: '12:00 PM' },
+                  { hour: 15, label: '3:00 PM' },
+                  { hour: 18, label: '6:00 PM' },
+                ] as const).map(t => (
+                  <TouchableOpacity
+                    key={t.label}
+                    onPress={() => scheduleRestReminder(t.hour, t.label)}
+                    style={{ flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: '#5B9CF555', backgroundColor: '#5B9CF510' }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#5B9CF5' }}>{t.label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+
+            {/* Peek at the next session without pretending it is today's */}
+            <TouchableOpacity
+              onPress={() => setShowRestPreview(true)}
+              style={{ marginTop: SPACING.lg, alignItems: 'center', paddingVertical: 12, borderRadius: 10, borderWidth: 1, borderColor: COLORS.text.muted + '55' }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.text.muted }}>
+                View {sessionDayLabel ? sessionDayLabel.charAt(0).toUpperCase() + sessionDayLabel.slice(1) + "'s" : 'the next'} session
+              </Text>
+            </TouchableOpacity>
+            <View style={{ height: SPACING.xl }} />
+          </View>
+        )}
+
+        {!restDayActive && (<>
         {/* ── SESSION HEADER ── */}
         <View style={s.sessionHeader}>
           <Text style={s.contextLine}>
@@ -7450,12 +7606,15 @@ export default function TodayScreen() {
         </View>
 
         {isOtherDayPreview && (
-          <View style={{ marginHorizontal: SPACING.lg, marginBottom: SPACING.sm, padding: 10, borderRadius: 8, backgroundColor: '#1A2430', borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <TouchableOpacity
+            onPress={() => setShowRestPreview(false)}
+            style={{ marginHorizontal: SPACING.lg, marginBottom: SPACING.sm, padding: 10, borderRadius: 8, backgroundColor: '#1A2430', borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', alignItems: 'center', gap: 8 }}
+          >
             <MaterialCommunityIcons name="sleep" size={15} color="#5B9CF5" />
             <Text style={{ flex: 1, fontSize: 12, color: '#5B9CF5' }}>
-              {todayName} is a rest day on your plan — this is {sessionDayLabel!.charAt(0).toUpperCase() + sessionDayLabel!.slice(1)}'s session, shown as a preview. Logging it today is up to you.
+              {todayName} is a rest day on your plan — this is {sessionDayLabel!.charAt(0).toUpperCase() + sessionDayLabel!.slice(1)}'s session, shown as a preview. Logging it today is up to you. Tap to go back to your rest day.
             </Text>
-          </View>
+          </TouchableOpacity>
         )}
 
         {sessionIsFromApi === false && (
@@ -7944,12 +8103,15 @@ export default function TodayScreen() {
         />
 
         <View style={{ height: SPACING.xl }} />
+        </>)}
       </ScrollView>
 
       {/* ── STICKY REST TIMER (between scroll and bottom bar) ── */}
       {renderRestTimerBar()}
 
-      {/* ── FIXED BOTTOM BAR ── */}
+      {/* ── FIXED BOTTOM BAR ── (hidden on the rest-day screen: there is no
+          session to finish, and "0/42 sets" belongs to another day's preview) */}
+      {!restDayActive && (
       <View style={s.bottomBar}>
         <View style={s.bottomLeft}>
           <Text style={s.setsCount}>{loggedCount}/{totalSets}</Text>
@@ -7973,6 +8135,7 @@ export default function TodayScreen() {
           />
         </TouchableOpacity>
       </View>
+      )}
 
       {/* ── ADJUST / ADD EXERCISE MODAL (ExercisePicker) ── */}
       <ExercisePicker
