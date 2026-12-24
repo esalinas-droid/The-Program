@@ -4061,7 +4061,10 @@ export default function TodayScreen() {
           // NOTE: ADDED_EXERCISES_KEY is intentionally NOT wiped here — it carries
           // its own date and must survive a cold start even when the user added an
           // exercise but logged no sets (so LOGGED_SETS_KEY never got written).
-          await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, REMOVED_SETS_KEY, FINISHED_DATE_KEY, TRACKER_FINISHED_DATE_KEY, FIELD_OVERRIDES_KEY]);
+          // NOTE: REMOVED_SETS_KEY likewise — its payload carries its own date and
+          // applyRemovedSets clears it when stale. Wiping it here erased a set
+          // removal on every cold start with nothing logged yet (Eric, Dec 24).
+          await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, FINISHED_DATE_KEY, TRACKER_FINISHED_DATE_KEY, FIELD_OVERRIDES_KEY]);
           setSetValues({});
         } else {
           // Same-day data — restore both setValues and loggedSets.
