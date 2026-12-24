@@ -295,3 +295,84 @@ export async function setupAllNotifications(profile: AthleteProfile): Promise<vo
 
   // PR alerts are fire-and-forget (triggered per log entry) — no scheduling needed here
 }
+
+// ── 8. Standing rest-day reminders (Eric, Dec 24) ──────────────────────────
+// Weekly local notifications on the plan's rest weekdays at a chosen time,
+// shared by the Today rest-day card and Settings. Alert-free: callers show
+// their own UI from the returned status.
+import { calendarApi } from './api';
+
+const STANDING_REST_KEY = 'rest_reminder_standing';
+
+export type StandingRestInfo = { hour: number; minute: number; label: string; ids: string[]; lastSync: string; skippedFor?: string };
+
+export async function getStandingRestReminder(): Promise<StandingRestInfo | null> {
+  try {
+    const raw = await AsyncStorage.getItem(STANDING_REST_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+export async function cancelStandingRestRemindersUtil(): Promise<void> {
+  if (Platform.OS === 'web') return;
+  try {
+    const prev = await getStandingRestReminder();
+    for (const id of (prev?.ids || [])) {
+      try { await Notifications.cancelScheduledNotificationAsync(id); } catch {}
+    }
+    await AsyncStorage.removeItem(STANDING_REST_KEY);
+  } catch {}
+}
+
+/** skipJsDay (JS getDay(), 0=Sun…6=Sat): leave that weekday out of this round —
+    used once something is already logged today; the daily resync restores it. */
+export async function scheduleStandingRestRemindersUtil(
+  hour: number, minute: number, label: string, skipJsDay: number | null = null,
+): Promise<{ status: 'ok'; restCount: number } | { status: 'no-permission' | 'no-plan' | 'schedule-unavailable' | 'error' }> {
+  if (Platform.OS === 'web') return { status: 'error' };
+  try {
+    const granted = await requestNotificationPermissions();
+    if (!granted) return { status: 'no-permission' };
+    // This week's dates, Monday-first, from the local date.
+    const now = new Date();
+    const monday = new Date(now);
+    monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+    const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const sunday = new Date(monday); sunday.setDate(monday.getDate() + 6);
+    const planWeekdays = new Set<number>(); // JS getDay(): 0=Sun…6=Sat
+    try {
+      const resp: any = await calendarApi.getEvents(fmt(monday), fmt(sunday));
+      for (const ev of (resp?.events || [])) {
+        if (ev?.kind === 'logged' || !ev?.date) continue;
+        planWeekdays.add(new Date(ev.date + 'T12:00:00').getDay());
+      }
+    } catch { return { status: 'schedule-unavailable' }; }
+    if (planWeekdays.size === 0) return { status: 'no-plan' };
+    await cancelStandingRestRemindersUtil();
+    const ids: string[] = [];
+    for (let jsDay = 0; jsDay <= 6; jsDay++) {
+      if (planWeekdays.has(jsDay)) continue;              // training day
+      if (skipJsDay !== null && jsDay === skipJsDay) continue; // already logged today
+      const id = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: 'Active rest day',
+          body: 'Walk, stretch or do something light — log it in The Program.',
+          sound: true,
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+          weekday: jsDay + 1, // expo weekly triggers: 1=Sunday … 7=Saturday
+          hour, minute,
+        } as any,
+      });
+      ids.push(id);
+    }
+    const today = new Date();
+    const localDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    await AsyncStorage.setItem(STANDING_REST_KEY, JSON.stringify({
+      hour, minute, label, ids, lastSync: localDate,
+      ...(skipJsDay !== null ? { skippedFor: localDate } : {}),
+    }));
+    return { status: 'ok', restCount: 7 - planWeekdays.size };
+  } catch { return { status: 'error' }; }
+}

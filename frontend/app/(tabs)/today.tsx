@@ -12,7 +12,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { getAuthToken } from '../../src/utils/auth';
 import { extraWorkoutName } from '../../src/utils/extraWorkouts';
-import { requestNotificationPermissions } from '../../src/utils/notifications';
+import { requestNotificationPermissions, scheduleStandingRestRemindersUtil, cancelStandingRestRemindersUtil } from '../../src/utils/notifications';
 import { setParsedSession } from '../../src/utils/parsedSessionStore';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { GestureDetector, type GestureType } from 'react-native-gesture-handler';
@@ -3205,6 +3205,13 @@ export default function TodayScreen() {
         const all: any[] = Array.isArray(resp) ? resp : (resp?.logs || []);
         const extras = all.filter((l: any) => (l.week ?? 1) === 0);
         if (alive) setExtraToday(extras);
+        // Pick up a standing-reminder change made in Settings while this tab
+        // was out of focus.
+        try {
+          const rawStanding = await AsyncStorage.getItem('rest_reminder_standing');
+          const parsedStanding = rawStanding ? JSON.parse(rawStanding) : null;
+          if (alive) setStandingRestLabel(parsedStanding?.label || null);
+        } catch {}
         // Eric, Dec 24: once something is logged on a rest day the reminder's
         // job is done — drop today's one-time reminder and today's firing of
         // the standing one. (Runs after render, so the suppressor below is
@@ -5372,63 +5379,16 @@ export default function TodayScreen() {
   // skipJsDay (JS getDay(), 0=Sun…6=Sat): leave that weekday out of this
   // scheduling round — used to silence today's firing once something is
   // already logged; the daily resync restores the full set tomorrow.
+  // Core logic lives in utils/notifications so Settings can drive it too.
   const scheduleStandingRestReminders = async (hour: number, minute: number, label: string, silent = false, skipJsDay: number | null = null) => {
-    try {
-      const ok = await requestNotificationPermissions();
-      if (!ok) {
-        if (!silent) Alert.alert('Notifications are off', 'Enable notifications for The Program in your phone settings to get rest-day reminders.');
-        return;
-      }
-      // This week's dates, Monday-first, from the local date.
-      const now = new Date();
-      const monday = new Date(now);
-      monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
-      const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const sunday = new Date(monday); sunday.setDate(monday.getDate() + 6);
-      let planWeekdays = new Set<number>(); // JS getDay(): 0=Sun…6=Sat
-      try {
-        const resp = await calendarApi.getEvents(fmt(monday), fmt(sunday));
-        for (const ev of (resp?.events || [])) {
-          if (ev?.kind === 'logged' || !ev?.date) continue;
-          planWeekdays.add(new Date(ev.date + 'T12:00:00').getDay());
-        }
-      } catch {
-        if (!silent) Alert.alert('Could not read your schedule', 'Try again in a moment.');
-        return;
-      }
-      if (planWeekdays.size === 0) {
-        if (!silent) Alert.alert('No plan sessions found this week', 'A standing rest-day reminder needs a plan to know which days are rest days.');
-        return;
-      }
-      // Cancel any earlier standing set before scheduling the new one.
-      await cancelStandingRestReminders(false);
-      const ids: string[] = [];
-      for (let jsDay = 0; jsDay <= 6; jsDay++) {
-        if (planWeekdays.has(jsDay)) continue; // training day
-        if (skipJsDay !== null && jsDay === skipJsDay) continue; // already logged today
-        const id = await Notifications.scheduleNotificationAsync({
-          content: {
-            title: 'Active rest day',
-            body: 'Walk, stretch or do something light — log it in The Program.',
-            sound: true,
-          },
-          trigger: {
-            type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
-            weekday: jsDay + 1, // expo weekly triggers: 1=Sunday … 7=Saturday
-            hour, minute,
-          } as any,
-        });
-        ids.push(id);
-      }
-      const restCount = 7 - planWeekdays.size;
-      await AsyncStorage.setItem(STANDING_REST_KEY, JSON.stringify({
-        hour, minute, label, ids, lastSync: getLocalDateString(),
-        ...(skipJsDay !== null ? { skippedFor: getLocalDateString() } : {}),
-      }));
+    const res = await scheduleStandingRestRemindersUtil(hour, minute, label, skipJsDay);
+    if (res.status === 'ok') {
       setStandingRestLabel(label);
-      if (!silent) Alert.alert('Standing reminder set', `Every rest day (${restCount} day${restCount === 1 ? '' : 's'} this week) at ${label}.`);
-    } catch (err) {
-      console.warn('[Today] Standing rest reminder failed:', err);
+      if (!silent) Alert.alert('Standing reminder set', `Every rest day (${res.restCount} day${res.restCount === 1 ? '' : 's'} this week) at ${label}.`);
+    } else if (!silent) {
+      if (res.status === 'no-permission') Alert.alert('Notifications are off', 'Enable notifications for The Program in your phone settings to get rest-day reminders.');
+      else if (res.status === 'no-plan') Alert.alert('No plan sessions found this week', 'A standing rest-day reminder needs a plan to know which days are rest days.');
+      else Alert.alert('Could not read your schedule', 'Try again in a moment.');
     }
   };
 
@@ -5460,17 +5420,8 @@ export default function TodayScreen() {
   };
 
   const cancelStandingRestReminders = async (clearLabel = true) => {
-    try {
-      const prev = await AsyncStorage.getItem(STANDING_REST_KEY);
-      if (prev) {
-        const parsed = JSON.parse(prev);
-        for (const id of (parsed?.ids || [])) {
-          try { await Notifications.cancelScheduledNotificationAsync(id); } catch {}
-        }
-        await AsyncStorage.removeItem(STANDING_REST_KEY);
-      }
-      if (clearLabel) setStandingRestLabel(null);
-    } catch {}
+    await cancelStandingRestRemindersUtil();
+    if (clearLabel) setStandingRestLabel(null);
   };
 
   // Once a day, quietly re-derive the standing reminder's rest weekdays

@@ -18,7 +18,7 @@ import * as Sharing from 'expo-sharing';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import AskCoachButton from '../src/components/AskCoachButton';
-import { rescheduleTrainingRemindersIfActive } from '../src/utils/notifications';
+import { rescheduleTrainingRemindersIfActive, scheduleDailyReminder, scheduleStandingRestRemindersUtil, cancelStandingRestRemindersUtil, getStandingRestReminder } from '../src/utils/notifications';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -240,6 +240,54 @@ export default function SettingsScreen() {
   // ── Rest-over notification sound (device-local; the Today screen reads this
   //    exact key when it schedules the rest-complete notification). Absent = on.
   const [restNotifSound, setRestNotifSound] = useState(true);
+  // Reminder times (Eric, Dec 24): the toggles existed but no time control.
+  // timePickerFor: which reminder the inline picker is editing.
+  const [timePickerFor, setTimePickerFor] = useState<null | 'daily' | 'restday'>(null);
+  const [standingRestLabel2, setStandingRestLabel2] = useState<string | null>(null);
+  useEffect(() => {
+    getStandingRestReminder().then(r => setStandingRestLabel2(r?.label || null)).catch(() => {});
+  }, []);
+
+  const fmt12 = (h: number, m: number) => `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  const dailyTimeParts = (() => {
+    const t = String(profile?.notifications?.dailyReminderTime || '07:00').split(':');
+    const h = parseInt(t[0], 10); const m = parseInt(t[1], 10);
+    return { h: Number.isFinite(h) ? h : 7, m: Number.isFinite(m) ? m : 0 };
+  })();
+
+  const handleSetDailyTime = async (h: number, m: number) => {
+    setTimePickerFor(null);
+    if (!profile) return;
+    const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    const notifs = { ...profile.notifications, dailyReminderTime: timeStr };
+    await updateProfile({ notifications: notifs });
+    // Re-schedule right away if the daily reminder is on (otherwise the new
+    // time only takes effect the next time the toggle/app turns it on).
+    if (notifs.dailyReminder ?? true) {
+      try { await scheduleDailyReminder(timeStr, profile.currentWeek || 1, profile.programStartDate || ''); } catch {}
+    }
+  };
+
+  const handleSetRestDayTime = async (h: number, m: number) => {
+    setTimePickerFor(null);
+    const label = fmt12(h, m);
+    const res = await scheduleStandingRestRemindersUtil(h, m, label);
+    if (res.status === 'ok') {
+      setStandingRestLabel2(label);
+      Alert.alert('Rest-day reminder set', `Every rest day (${res.restCount} day${res.restCount === 1 ? '' : 's'} this week) at ${label}.`);
+    } else if (res.status === 'no-permission') {
+      Alert.alert('Notifications are off', 'Enable notifications for The Program in your phone settings to get rest-day reminders.');
+    } else if (res.status === 'no-plan') {
+      Alert.alert('No plan sessions found this week', 'A rest-day reminder needs a plan to know which days are rest days.');
+    } else {
+      Alert.alert('Could not read your schedule', 'Try again in a moment.');
+    }
+  };
+
+  const handleRestDayOff = async () => {
+    await cancelStandingRestRemindersUtil();
+    setStandingRestLabel2(null);
+  };
   useEffect(() => {
     (async () => {
       try {
@@ -1108,6 +1156,21 @@ export default function SettingsScreen() {
             value={profile?.notifications?.dailyReminder ?? true}
             onToggle={() => toggleNotif('dailyReminder')}
           />
+          {(profile?.notifications?.dailyReminder ?? true) && (
+            timePickerFor === 'daily' ? (
+              <InlineTimePicker
+                initialHour={dailyTimeParts.h}
+                initialMinute={dailyTimeParts.m}
+                onSet={handleSetDailyTime}
+                onCancel={() => setTimePickerFor(null)}
+              />
+            ) : (
+              <TouchableOpacity onPress={() => setTimePickerFor('daily')} style={tp.timeRow}>
+                <Text style={tp.timeRowLabel}>Reminder time</Text>
+                <Text style={tp.timeRowValue}>{fmt12(dailyTimeParts.h, dailyTimeParts.m)}  ›</Text>
+              </TouchableOpacity>
+            )
+          )}
           <SimpleNotifRow
             label="Recovery week alert"
             value={profile?.notifications?.deloadAlert ?? true}
@@ -1123,6 +1186,24 @@ export default function SettingsScreen() {
             value={profile?.notifications?.weeklyCheckin ?? true}
             onToggle={() => toggleNotif('weeklyCheckin')}
           />
+          {timePickerFor === 'restday' ? (
+            <InlineTimePicker
+              initialHour={15}
+              initialMinute={0}
+              onSet={handleSetRestDayTime}
+              onCancel={() => setTimePickerFor(null)}
+            />
+          ) : (
+            <TouchableOpacity
+              onPress={() => (standingRestLabel2 ? handleRestDayOff() : setTimePickerFor('restday'))}
+              style={tp.timeRow}
+            >
+              <Text style={tp.timeRowLabel}>Rest-day reminder</Text>
+              <Text style={tp.timeRowValue}>
+                {standingRestLabel2 ? `${standingRestLabel2} — tap to turn off` : 'Off  ›'}
+              </Text>
+            </TouchableOpacity>
+          )}
           <SimpleNotifRow
             label="Rest timer sound"
             value={restNotifSound}
@@ -1846,6 +1927,54 @@ function SimpleNotifRow({ label, value, onToggle, last }: { label: string; value
 const nr = StyleSheet.create({
   row:   { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 11 },
   label: { color: '#E8E8E6', fontSize: 14, fontWeight: '500' as any },
+});
+
+// ── Inline hour/minute picker (JS-only: the native build carries no
+//    date-picker module, and Settings must stay OTA-updatable) ────────────────
+function InlineTimePicker({ initialHour, initialMinute, onSet, onCancel }: {
+  initialHour: number; initialMinute: number;
+  onSet: (h: number, m: number) => void; onCancel: () => void;
+}) {
+  const [h, setH] = useState(initialHour);
+  const [m, setM] = useState([0, 15, 30, 45].includes(initialMinute) ? initialMinute : 0);
+  const fmt = (hh: number, mm: number) => `${((hh + 11) % 12) + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`;
+  return (
+    <View style={tp.box}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+        {Array.from({ length: 17 }, (_, i) => i + 5).map(hr => (
+          <TouchableOpacity key={hr} onPress={() => setH(hr)} style={[tp.chip, h === hr && tp.chipOn]}>
+            <Text style={[tp.chipText, h === hr && tp.chipTextOn]}>{((hr + 11) % 12) + 1} {hr < 12 ? 'AM' : 'PM'}</Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+      <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+        {[0, 15, 30, 45].map(mm => (
+          <TouchableOpacity key={mm} onPress={() => setM(mm)} style={[tp.chip, { flex: 1, alignItems: 'center' }, m === mm && tp.chipOn]}>
+            <Text style={[tp.chipText, m === mm && tp.chipTextOn]}>:{String(mm).padStart(2, '0')}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+        <TouchableOpacity onPress={onCancel} style={[tp.btn, { borderWidth: 1, borderColor: '#2A2A2E' }]}>
+          <Text style={[tp.chipText]}>Cancel</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => onSet(h, m)} style={[tp.btn, { backgroundColor: COLORS.accent }]}>
+          <Text style={{ fontSize: 12, fontWeight: '800', color: '#141414' }}>Set {fmt(h, m)}</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+const tp = StyleSheet.create({
+  timeRow:      { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 9, paddingLeft: 12, borderBottomWidth: 1, borderBottomColor: '#1A1A1E' },
+  timeRowLabel: { color: COLORS.text.muted, fontSize: 13 },
+  timeRowValue: { color: COLORS.accent, fontSize: 13, fontWeight: '700' as any },
+  box:          { marginVertical: 8, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#2A2A2E', backgroundColor: '#141418' },
+  chip:         { paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#2A2A2E' },
+  chipOn:       { borderColor: COLORS.accent, backgroundColor: COLORS.accent + '22' },
+  chipText:     { fontSize: 12, fontWeight: '700' as any, color: '#8A8A8E' },
+  chipTextOn:   { color: COLORS.accent },
+  btn:          { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 8 },
 });
 
 // ── Styles ────────────────────────────────────────────────────────────────────
