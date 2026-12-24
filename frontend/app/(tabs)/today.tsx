@@ -5249,6 +5249,24 @@ export default function TodayScreen() {
     : (todaySession?.coachingNotes
        || "Drive through today's session with full intent. Build deliberately to your peak and leave no doubt in those supplemental sets.");
 
+  // ── Rest-day preview detection (Eric, Dec 24) ─────────────────────────────
+  // Imported plans label each session with its real weekday in the objective
+  // ("Friday Deep Knee Flex RPulls"). The server has no session for a rest
+  // day and falls back to the nearest one, so Thursday silently showed
+  // Friday's workout as if it were today's. When the session's own weekday
+  // label disagrees with today, say so instead of pretending.
+  const sessionDayLabel = (() => {
+    if ((apiSession as any)?.isImported !== true) return null;
+    // Only a LEADING weekday counts as a day label — a weekday mentioned
+    // mid-sentence in coaching prose must not trigger the banner.
+    const txt = String(planSess?.objective || '').trim().toLowerCase();
+    for (const w of ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']) {
+      if (txt.startsWith(w)) return w;
+    }
+    return null;
+  })();
+  const isOtherDayPreview = !!sessionDayLabel && sessionDayLabel !== todayName.toLowerCase();
+
   // ── Handlers ─────────────────────────────────────────────────────────────────
   // Audit Bug #8 fix: exerciseName and set were typed as optional, but the
   // optimistic UI update on line below this happens BEFORE the if-guard that
@@ -7430,6 +7448,15 @@ export default function TodayScreen() {
             style={{ marginTop: 8 }}
           />
         </View>
+
+        {isOtherDayPreview && (
+          <View style={{ marginHorizontal: SPACING.lg, marginBottom: SPACING.sm, padding: 10, borderRadius: 8, backgroundColor: '#1A2430', borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <MaterialCommunityIcons name="sleep" size={15} color="#5B9CF5" />
+            <Text style={{ flex: 1, fontSize: 12, color: '#5B9CF5' }}>
+              {todayName} is a rest day on your plan — this is {sessionDayLabel!.charAt(0).toUpperCase() + sessionDayLabel!.slice(1)}'s session, shown as a preview. Logging it today is up to you.
+            </Text>
+          </View>
+        )}
 
         {sessionIsFromApi === false && (
           <View style={{ marginHorizontal: SPACING.lg, marginBottom: SPACING.sm, padding: 10, borderRadius: 8, backgroundColor: '#2A2208', borderWidth: 1, borderColor: '#C9A84C55', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
