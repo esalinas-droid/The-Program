@@ -20,7 +20,7 @@ import * as Haptics from 'expo-haptics';
 import { COLORS, SPACING, FONTS, RADIUS } from '../../src/constants/theme';
 import { DragSection } from '../../src/components/DragSection';
 import { getProfile, saveProfile } from '../../src/utils/storage';
-import { substitutionApi, programApi, readinessApi, painReportApi, logApi, streakApi, badgesApi, prApi, exerciseApi, warmupApi, analyticsApi, progressionApi, LoadSuggestion } from '../../src/utils/api';
+import { substitutionApi, programApi, readinessApi, painReportApi, logApi, streakApi, badgesApi, prApi, exerciseApi, warmupApi, analyticsApi, progressionApi, calendarApi, LoadSuggestion } from '../../src/utils/api';
 import { getProgramSession, getTodayDayName, getTodaySession } from '../../src/data/programData';
 import { getLocalDateString } from '../../src/utils/dateHelpers';
 import { sessionDisplay, sessionDisplayLabel, planHasIntensitySplit } from '../../src/utils/sessionNames';
@@ -3163,16 +3163,35 @@ export default function TodayScreen() {
   // and remember today's rest-day reminder time (label like "3:00 PM").
   const [showRestPreview, setShowRestPreview] = useState(false);
   const [restReminderLabel, setRestReminderLabel] = useState<string | null>(null);
+  const [standingRestLabel, setStandingRestLabel] = useState<string | null>(null);
+  // Inline time picker for the rest-day reminders: which reminder it is
+  // setting, and the hour/minute being composed.
+  const [restPickerFor, setRestPickerFor] = useState<null | 'once' | 'standing'>(null);
+  const [restPickHour, setRestPickHour] = useState(15);   // 24h
+  const [restPickMinute, setRestPickMinute] = useState(0);
+  const restResyncRequest = useRef<{ hour: number; minute: number; label: string } | null>(null);
   useEffect(() => {
     (async () => {
       try {
         const raw = await AsyncStorage.getItem('today_rest_reminder');
-        if (!raw) return;
-        const parsed = JSON.parse(raw);
-        if (parsed?.date === getLocalDateString() && parsed?.label) {
-          setRestReminderLabel(parsed.label);
-        } else {
-          await AsyncStorage.removeItem('today_rest_reminder');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.date === getLocalDateString() && parsed?.label) {
+            setRestReminderLabel(parsed.label);
+          } else {
+            await AsyncStorage.removeItem('today_rest_reminder');
+          }
+        }
+      } catch {}
+      try {
+        const rawStanding = await AsyncStorage.getItem('rest_reminder_standing');
+        if (rawStanding) {
+          const parsed = JSON.parse(rawStanding);
+          if (parsed?.label) setStandingRestLabel(parsed.label);
+          // Re-derive the rest weekdays once a day so plan changes carry over.
+          if (parsed?.label && parsed?.lastSync !== getLocalDateString()) {
+            restResyncRequest.current = { hour: parsed.hour, minute: parsed.minute, label: parsed.label };
+          }
         }
       } catch {}
     })();
@@ -3376,7 +3395,8 @@ export default function TodayScreen() {
   const LOGGED_SETS_KEY     = 'today_logged_sets';
   const ADDED_SETS_KEY      = 'today_added_sets';
   const REMOVED_SETS_KEY    = 'today_removed_sets'; // prescribed sets removed today (Eric, Dec 24)
-  const REST_REMINDER_KEY   = 'today_rest_reminder'; // rest-day activity reminder {id, date, label}
+  const REST_REMINDER_KEY   = 'today_rest_reminder'; // one-time rest-day reminder {id, date, label}
+  const STANDING_REST_KEY   = 'rest_reminder_standing'; // every-rest-day reminder {hour, minute, label, ids, lastSync}
   const FINISHED_DATE_KEY   = 'today_finished_date';           // program-mode finish
   const TRACKER_FINISHED_DATE_KEY = 'tracker_finished_date';    // tracker-mode finish
   const FIELD_OVERRIDES_KEY = 'today_field_overrides'; // P2b: "just today" field choices
@@ -5293,7 +5313,7 @@ export default function TodayScreen() {
   // one tap away as an explicit preview.
   const restDayActive = isOtherDayPreview && !showRestPreview;
 
-  const scheduleRestReminder = async (hour: number, label: string) => {
+  const scheduleRestReminder = async (hour: number, minute: number, label: string) => {
     try {
       const ok = await requestNotificationPermissions();
       if (!ok) {
@@ -5301,7 +5321,7 @@ export default function TodayScreen() {
         return;
       }
       const when = new Date();
-      when.setHours(hour, 0, 0, 0);
+      when.setHours(hour, minute, 0, 0);
       if (when.getTime() <= Date.now()) {
         Alert.alert('That time has passed', 'Pick a later time today.');
         return;
@@ -5336,6 +5356,145 @@ export default function TodayScreen() {
       setRestReminderLabel(null);
     } catch {}
   };
+
+  // ── Standing rest-day reminder (Eric, Dec 24) ─────────────────────────────
+  // "Every rest day at <time>": weekly local notifications on the plan's rest
+  // weekdays, so an active rest day (walk, light cardio, stretching) gets its
+  // nudge even if the app stays closed. Rest weekdays come from the week's
+  // calendar events (a weekday with no plan session); the set is re-derived
+  // once a day on Today load so plan changes are picked up.
+  const scheduleStandingRestReminders = async (hour: number, minute: number, label: string, silent = false) => {
+    try {
+      const ok = await requestNotificationPermissions();
+      if (!ok) {
+        if (!silent) Alert.alert('Notifications are off', 'Enable notifications for The Program in your phone settings to get rest-day reminders.');
+        return;
+      }
+      // This week's dates, Monday-first, from the local date.
+      const now = new Date();
+      const monday = new Date(now);
+      monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+      const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const sunday = new Date(monday); sunday.setDate(monday.getDate() + 6);
+      let planWeekdays = new Set<number>(); // JS getDay(): 0=Sun…6=Sat
+      try {
+        const resp = await calendarApi.getEvents(fmt(monday), fmt(sunday));
+        for (const ev of (resp?.events || [])) {
+          if (ev?.kind === 'logged' || !ev?.date) continue;
+          planWeekdays.add(new Date(ev.date + 'T12:00:00').getDay());
+        }
+      } catch {
+        if (!silent) Alert.alert('Could not read your schedule', 'Try again in a moment.');
+        return;
+      }
+      if (planWeekdays.size === 0) {
+        if (!silent) Alert.alert('No plan sessions found this week', 'A standing rest-day reminder needs a plan to know which days are rest days.');
+        return;
+      }
+      // Cancel any earlier standing set before scheduling the new one.
+      await cancelStandingRestReminders(false);
+      const ids: string[] = [];
+      for (let jsDay = 0; jsDay <= 6; jsDay++) {
+        if (planWeekdays.has(jsDay)) continue; // training day
+        const id = await Notifications.scheduleNotificationAsync({
+          content: {
+            title: 'Active rest day',
+            body: 'Walk, stretch or do something light — log it in The Program.',
+            sound: true,
+          },
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+            weekday: jsDay + 1, // expo weekly triggers: 1=Sunday … 7=Saturday
+            hour, minute,
+          } as any,
+        });
+        ids.push(id);
+      }
+      const restCount = 7 - planWeekdays.size;
+      await AsyncStorage.setItem(STANDING_REST_KEY, JSON.stringify({ hour, minute, label, ids, lastSync: getLocalDateString() }));
+      setStandingRestLabel(label);
+      if (!silent) Alert.alert('Standing reminder set', `Every rest day (${restCount} day${restCount === 1 ? '' : 's'} this week) at ${label}.`);
+    } catch (err) {
+      console.warn('[Today] Standing rest reminder failed:', err);
+    }
+  };
+
+  const cancelStandingRestReminders = async (clearLabel = true) => {
+    try {
+      const prev = await AsyncStorage.getItem(STANDING_REST_KEY);
+      if (prev) {
+        const parsed = JSON.parse(prev);
+        for (const id of (parsed?.ids || [])) {
+          try { await Notifications.cancelScheduledNotificationAsync(id); } catch {}
+        }
+        await AsyncStorage.removeItem(STANDING_REST_KEY);
+      }
+      if (clearLabel) setStandingRestLabel(null);
+    } catch {}
+  };
+
+  // Once a day, quietly re-derive the standing reminder's rest weekdays
+  // (request is parked by the storage-load effect, which runs before these
+  // helpers exist).
+  useEffect(() => {
+    if (restResyncRequest.current) {
+      const { hour, minute, label } = restResyncRequest.current;
+      restResyncRequest.current = null;
+      scheduleStandingRestReminders(hour, minute, label, true);
+    }
+  });
+
+  const fmtReminderTime = (h: number, m: number) =>
+    `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+
+  // Inline hour/minute picker for the rest-day reminders. JS-only on purpose:
+  // the installed native build has no date-picker module, and this must ship
+  // over the air.
+  const renderRestTimePicker = (onSet: (h: number, m: number, label: string) => void) => (
+    <View style={{ marginTop: 8, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#5B9CF555', backgroundColor: '#5B9CF508' }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+        {Array.from({ length: 17 }, (_, i) => i + 5).map(h => (
+          <TouchableOpacity
+            key={h}
+            onPress={() => setRestPickHour(h)}
+            style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: restPickHour === h ? '#5B9CF5' : COLORS.border, backgroundColor: restPickHour === h ? '#5B9CF522' : 'transparent' }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '700', color: restPickHour === h ? '#5B9CF5' : COLORS.text.muted }}>
+              {((h + 11) % 12) + 1} {h < 12 ? 'AM' : 'PM'}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+      <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+        {[0, 15, 30, 45].map(m => (
+          <TouchableOpacity
+            key={m}
+            onPress={() => setRestPickMinute(m)}
+            style={{ flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: restPickMinute === m ? '#5B9CF5' : COLORS.border, backgroundColor: restPickMinute === m ? '#5B9CF522' : 'transparent' }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '700', color: restPickMinute === m ? '#5B9CF5' : COLORS.text.muted }}>:{String(m).padStart(2, '0')}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+        <TouchableOpacity
+          onPress={() => setRestPickerFor(null)}
+          style={{ flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.text.muted }}>Cancel</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => {
+            setRestPickerFor(null);
+            onSet(restPickHour, restPickMinute, fmtReminderTime(restPickHour, restPickMinute));
+          }}
+          style={{ flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 8, backgroundColor: '#5B9CF5' }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: '800', color: COLORS.primary }}>Set {fmtReminderTime(restPickHour, restPickMinute)}</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
 
   // ── Handlers ─────────────────────────────────────────────────────────────────
   // Audit Bug #8 fix: exerciseName and set were typed as optional, but the
@@ -7540,7 +7699,7 @@ export default function TodayScreen() {
               ))}
             </View>
 
-            {/* Rest-day reminder */}
+            {/* One-time rest-day reminder (today) */}
             <Text style={{ fontSize: 11, fontWeight: '800', letterSpacing: 1.1, color: COLORS.text.muted, marginTop: SPACING.lg }}>REMIND ME TODAY</Text>
             {restReminderLabel ? (
               <TouchableOpacity
@@ -7550,22 +7709,38 @@ export default function TodayScreen() {
                 <MaterialCommunityIcons name="bell-check-outline" size={15} color="#5B9CF5" />
                 <Text style={{ flex: 1, fontSize: 12, color: '#5B9CF5' }}>Reminder set for {restReminderLabel} — tap to cancel.</Text>
               </TouchableOpacity>
+            ) : restPickerFor === 'once' ? (
+              renderRestTimePicker((h, m, label) => scheduleRestReminder(h, m, label))
             ) : (
-              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                {([
-                  { hour: 12, label: '12:00 PM' },
-                  { hour: 15, label: '3:00 PM' },
-                  { hour: 18, label: '6:00 PM' },
-                ] as const).map(t => (
-                  <TouchableOpacity
-                    key={t.label}
-                    onPress={() => scheduleRestReminder(t.hour, t.label)}
-                    style={{ flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: '#5B9CF555', backgroundColor: '#5B9CF510' }}
-                  >
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#5B9CF5' }}>{t.label}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+              <TouchableOpacity
+                onPress={() => setRestPickerFor('once')}
+                style={{ marginTop: 8, alignItems: 'center', paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: '#5B9CF555', backgroundColor: '#5B9CF510', flexDirection: 'row', justifyContent: 'center', gap: 6 }}
+              >
+                <MaterialCommunityIcons name="bell-outline" size={15} color="#5B9CF5" />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#5B9CF5' }}>Pick a time</Text>
+              </TouchableOpacity>
+            )}
+
+            {/* Standing reminder: every rest day */}
+            <Text style={{ fontSize: 11, fontWeight: '800', letterSpacing: 1.1, color: COLORS.text.muted, marginTop: SPACING.lg }}>EVERY REST DAY</Text>
+            {standingRestLabel ? (
+              <TouchableOpacity
+                onPress={() => cancelStandingRestReminders()}
+                style={{ marginTop: 8, padding: 10, borderRadius: 8, backgroundColor: '#1A2430', borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', alignItems: 'center', gap: 8 }}
+              >
+                <MaterialCommunityIcons name="bell-ring-outline" size={15} color="#5B9CF5" />
+                <Text style={{ flex: 1, fontSize: 12, color: '#5B9CF5' }}>Every rest day at {standingRestLabel} — tap to turn off.</Text>
+              </TouchableOpacity>
+            ) : restPickerFor === 'standing' ? (
+              renderRestTimePicker((h, m, label) => scheduleStandingRestReminders(h, m, label))
+            ) : (
+              <TouchableOpacity
+                onPress={() => setRestPickerFor('standing')}
+                style={{ marginTop: 8, alignItems: 'center', paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', justifyContent: 'center', gap: 6 }}
+              >
+                <MaterialCommunityIcons name="repeat" size={15} color="#5B9CF5" />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#5B9CF5' }}>Remind me every rest day</Text>
+              </TouchableOpacity>
             )}
 
             {/* Peek at the next session without pretending it is today's */}
