@@ -54,22 +54,25 @@ export async function clearAll(): Promise<void> {
  * push-token keys.
  */
 export async function clearAthleteLocalState(): Promise<void> {
-  try {
-    await AsyncStorage.multiRemove([
-      KEYS.PROFILE,
-      'today_set_values',
-      'today_logged_sets',
-      'today_added_sets',
-      'today_finished_date',
-      'tracker_finished_date',
-      'today_field_overrides',
-      'today_added_exercises',
-      'today_skipped_exercises',
-      'today_swaps',
-      'today_pending_invalidation',
-      'today_workout_timer',
-    ]);
-  } catch (e) { console.error('clearAthleteLocalState error', e); }
+  // One key at a time instead of multiRemove — see clearAuth in auth.ts:
+  // the batched wipe is where every native sign-out crash originated.
+  const keys = [
+    KEYS.PROFILE,
+    'today_set_values',
+    'today_logged_sets',
+    'today_added_sets',
+    'today_finished_date',
+    'tracker_finished_date',
+    'today_field_overrides',
+    'today_added_exercises',
+    'today_skipped_exercises',
+    'today_swaps',
+    'today_pending_invalidation',
+    'today_workout_timer',
+  ];
+  for (const k of keys) {
+    try { await AsyncStorage.removeItem(k); } catch (e) { console.error('clearAthleteLocalState error', k, e); }
+  }
 }
 
 /**
