@@ -60,6 +60,19 @@ export async function configurePurchases(userId: string): Promise<boolean> {
   }
 }
 
+/** Eager account registration (app start / sign-in), as opposed to the lazy
+ *  configure when the paywall opens. DISABLED Dec 25: with RevenueCat
+ *  configured from app start on build 41, sign-out crashed natively every
+ *  time (same RN NSException-conversion heap corruption as the Dec 24
+ *  crash, now deterministic). Until that's fixed in a new binary, the SDK
+ *  configures only lazily on the paywall screen. Flip to true to restore
+ *  eager registration once a binary with the fix ships. */
+const EAGER_REGISTRATION = false;
+export async function registerPurchasesAccount(userId: string): Promise<boolean> {
+  if (!EAGER_REGISTRATION) return false;
+  return configurePurchases(userId);
+}
+
 export interface PaywallPackage {
   identifier: string;           // e.g. "$rc_annual", "$rc_monthly"
   title: string;                // store product title

@@ -6,7 +6,7 @@ import { seedApi } from '../src/utils/api';
 import { getProfile } from '../src/utils/storage';
 import { setupAllNotifications } from '../src/utils/notifications';
 import { getStoredUser } from '../src/utils/auth';
-import { configurePurchases } from '../src/utils/purchases';
+import { registerPurchasesAccount } from '../src/utils/purchases';
 import { COLORS } from '../src/constants/theme';
 
 export default function RootLayout() {
@@ -17,9 +17,10 @@ export default function RootLayout() {
     });
     // Register the signed-in account with RevenueCat at app start, so the
     // customer exists before any purchase and promo grants can target it.
-    // No-op on binaries without the purchases module or key; never blocks.
+    // Currently a no-op: eager registration is disabled in purchases.ts
+    // after the Dec 25 sign-out crash on build 41.
     getStoredUser().then(u => {
-      if (u?.userId) configurePurchases(String(u.userId)).catch(() => {});
+      if (u?.userId) registerPurchasesAccount(String(u.userId)).catch(() => {});
     }).catch(() => {});
   }, []);
 

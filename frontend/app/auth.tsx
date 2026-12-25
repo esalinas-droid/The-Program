@@ -12,7 +12,7 @@ import * as Google from 'expo-auth-session/providers/google';
 import * as WebBrowser from 'expo-web-browser';
 import { COLORS } from '../src/constants/theme';
 import { setAuthToken, storeUser, AuthUser } from '../src/utils/auth';
-import { configurePurchases } from '../src/utils/purchases';
+import { registerPurchasesAccount } from '../src/utils/purchases';
 import { getProfile, saveProfile } from '../src/utils/storage';
 import { profileApi } from '../src/utils/api';
 
@@ -50,7 +50,7 @@ async function handleAuthSuccess(result: { token: string; user: AuthUser }) {
   // Register this account with RevenueCat right away (customer exists before
   // any purchase, webhooks map cleanly). No-op on binaries without the native
   // module or key; never blocks login.
-  try { configurePurchases(String(result.user.userId)).catch(() => {}); } catch {}
+  try { registerPurchasesAccount(String(result.user.userId)).catch(() => {}); } catch {}
   // BUG 3A: Sync name to local profile so Home tab greeting shows correctly
   if (result.user.name) {
     await saveProfile({ name: result.user.name });
