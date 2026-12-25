@@ -61,14 +61,15 @@ export async function configurePurchases(userId: string): Promise<boolean> {
 }
 
 /** Eager account registration (app start / sign-in), as opposed to the lazy
- *  configure when the paywall opens. Re-enabled Dec 25 evening for
- *  build 42+, whose patched React Native survives the native sign-out
- *  exception (verified on Eric's phone). This update is published only to
- *  build 42's runtime: build 41 keeps the lazy-only bundle, since its
- *  unpatched React Native still dies on sign-out and eager registration
- *  widens that window. Old binaries have no native module, so this is a
- *  no-op there either way. */
-const EAGER_REGISTRATION = true;
+ *  configure when the paywall opens. OFF for good (Dec 25, after two
+ *  attempts): eager configure shipped to build 42 as update 01a2af4a and
+ *  produced a fatal JS error - black screen at sign-out, then expo-updates
+ *  ErrorRecovery crash-looping the next launches. The exact JS failure is
+ *  not yet identified, so this stays off until it can be debugged on a
+ *  device. Accounts register with RevenueCat via the paywall (deep link
+ *  theprogram://paywall) or by creating the customer in the RC dashboard
+ *  by userId. Do not flip this back without on-device verification. */
+const EAGER_REGISTRATION = false;
 export async function registerPurchasesAccount(userId: string): Promise<boolean> {
   if (!EAGER_REGISTRATION) return false;
   return configurePurchases(userId);
