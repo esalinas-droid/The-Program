@@ -37,7 +37,10 @@ export function purchasesAvailable(): boolean {
 }
 
 /** Configure once per app run, tied to our own userId so RevenueCat's
- *  webhook events carry it back to the backend. Safe to call repeatedly. */
+ *  webhook events carry it back to the backend. Safe to call repeatedly;
+ *  a different userId after the first configure switches the RevenueCat
+ *  customer with logIn (sign-out then another account, same app run). */
+let _configuredUserId: string | null = null;
 export async function configurePurchases(userId: string): Promise<boolean> {
   const Purchases = loadSdk();
   const apiKey = Platform.OS === 'ios' ? RC_API_KEY_IOS : RC_API_KEY_ANDROID;
@@ -46,6 +49,10 @@ export async function configurePurchases(userId: string): Promise<boolean> {
     if (!_configured) {
       Purchases.configure({ apiKey, appUserID: userId });
       _configured = true;
+      _configuredUserId = userId;
+    } else if (_configuredUserId !== userId) {
+      await Purchases.logIn(userId);
+      _configuredUserId = userId;
     }
     return true;
   } catch {

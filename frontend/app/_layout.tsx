@@ -5,6 +5,8 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { seedApi } from '../src/utils/api';
 import { getProfile } from '../src/utils/storage';
 import { setupAllNotifications } from '../src/utils/notifications';
+import { getStoredUser } from '../src/utils/auth';
+import { configurePurchases } from '../src/utils/purchases';
 import { COLORS } from '../src/constants/theme';
 
 export default function RootLayout() {
@@ -13,6 +15,12 @@ export default function RootLayout() {
     getProfile().then(profile => {
       if (profile) setupAllNotifications(profile).catch(() => {});
     });
+    // Register the signed-in account with RevenueCat at app start, so the
+    // customer exists before any purchase and promo grants can target it.
+    // No-op on binaries without the purchases module or key; never blocks.
+    getStoredUser().then(u => {
+      if (u?.userId) configurePurchases(String(u.userId)).catch(() => {});
+    }).catch(() => {});
   }, []);
 
   return (
