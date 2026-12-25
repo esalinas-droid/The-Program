@@ -242,7 +242,10 @@ export default function SettingsScreen() {
   const [restNotifSound, setRestNotifSound] = useState(true);
   // Reminder times (Eric, Dec 24): the toggles existed but no time control.
   // timePickerFor: which reminder the inline picker is editing.
-  const [timePickerFor, setTimePickerFor] = useState<null | 'daily' | 'restday'>(null);
+  // 'daily' | 'restday' | a JS weekday number 0–6 (per-day override picker).
+  const [timePickerFor, setTimePickerFor] = useState<null | 'daily' | 'restday' | number>(null);
+  // Per-day reminder times (Eric, Dec 25): collapsed by default.
+  const [showPerDayTimes, setShowPerDayTimes] = useState(false);
   const [standingRestLabel2, setStandingRestLabel2] = useState<string | null>(null);
   useEffect(() => {
     getStandingRestReminder().then(r => setStandingRestLabel2(r?.label || null)).catch(() => {});
@@ -255,6 +258,30 @@ export default function SettingsScreen() {
     return { h: Number.isFinite(h) ? h : 7, m: Number.isFinite(m) ? m : 0 };
   })();
 
+  // Per-day override map: JS getDay() keys as strings ('0'=Sun…'6'=Sat) → "HH:MM".
+  const dayTimes: Record<string, string> =
+    ((profile?.notifications as any)?.dailyReminderDayTimes as Record<string, string>) || {};
+
+  const parseHHMM = (t: string | undefined, fallback: { h: number; m: number }) => {
+    const parts = String(t || '').split(':');
+    const h = parseInt(parts[0], 10); const m = parseInt(parts[1], 10);
+    return Number.isFinite(h) && Number.isFinite(m) ? { h, m } : fallback;
+  };
+
+  const rescheduleDaily = async (notifs: any) => {
+    if (!profile) return;
+    if (notifs.dailyReminder ?? true) {
+      try {
+        await scheduleDailyReminder(
+          notifs.dailyReminderTime || '07:00',
+          profile.currentWeek || 1,
+          profile.programStartDate || '',
+          notifs.dailyReminderDayTimes || null,
+        );
+      } catch {}
+    }
+  };
+
   const handleSetDailyTime = async (h: number, m: number) => {
     setTimePickerFor(null);
     if (!profile) return;
@@ -263,9 +290,26 @@ export default function SettingsScreen() {
     await updateProfile({ notifications: notifs });
     // Re-schedule right away if the daily reminder is on (otherwise the new
     // time only takes effect the next time the toggle/app turns it on).
-    if (notifs.dailyReminder ?? true) {
-      try { await scheduleDailyReminder(timeStr, profile.currentWeek || 1, profile.programStartDate || ''); } catch {}
-    }
+    await rescheduleDaily(notifs);
+  };
+
+  const handleSetDayTime = async (jsDay: number, h: number, m: number) => {
+    setTimePickerFor(null);
+    if (!profile) return;
+    const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    const nextMap = { ...dayTimes, [String(jsDay)]: timeStr };
+    const notifs = { ...profile.notifications, dailyReminderDayTimes: nextMap } as any;
+    await updateProfile({ notifications: notifs });
+    await rescheduleDaily(notifs);
+  };
+
+  const handleClearDayTime = async (jsDay: number) => {
+    if (!profile) return;
+    const nextMap = { ...dayTimes };
+    delete nextMap[String(jsDay)];
+    const notifs = { ...profile.notifications, dailyReminderDayTimes: nextMap } as any;
+    await updateProfile({ notifications: notifs });
+    await rescheduleDaily(notifs);
   };
 
   const handleSetRestDayTime = async (h: number, m: number) => {
@@ -1171,6 +1215,47 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             )
           )}
+          {(profile?.notifications?.dailyReminder ?? true) && (
+            <>
+              <TouchableOpacity onPress={() => setShowPerDayTimes(v => !v)} style={tp.timeRow}>
+                <Text style={tp.timeRowLabel}>Different times per day</Text>
+                <Text style={tp.timeRowValue}>
+                  {Object.keys(dayTimes).length > 0 ? 'On  ' : ''}{showPerDayTimes ? '▾' : '›'}
+                </Text>
+              </TouchableOpacity>
+              {showPerDayTimes && [1, 2, 3, 4, 5, 6, 0].map(jsDay => {
+                const dayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][jsDay];
+                const override = dayTimes[String(jsDay)];
+                const eff = parseHHMM(override, dailyTimeParts);
+                if (timePickerFor === jsDay) {
+                  return (
+                    <InlineTimePicker
+                      key={jsDay}
+                      initialHour={eff.h}
+                      initialMinute={eff.m}
+                      onSet={(h, m) => handleSetDayTime(jsDay, h, m)}
+                      onCancel={() => setTimePickerFor(null)}
+                    />
+                  );
+                }
+                return (
+                  <View key={jsDay} style={tp.dayRow}>
+                    <TouchableOpacity onPress={() => setTimePickerFor(jsDay)} style={tp.dayRowMain}>
+                      <Text style={tp.dayRowLabel}>{dayName}</Text>
+                      <Text style={override ? tp.timeRowValue : tp.dayRowDefault}>
+                        {fmt12(eff.h, eff.m)}{override ? '' : ' (default)'}
+                      </Text>
+                    </TouchableOpacity>
+                    {override ? (
+                      <TouchableOpacity onPress={() => handleClearDayTime(jsDay)} style={tp.dayReset}>
+                        <Text style={tp.dayResetText}>Reset</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </>
+          )}
           <SimpleNotifRow
             label="Recovery week alert"
             value={profile?.notifications?.deloadAlert ?? true}
@@ -1975,6 +2060,13 @@ const tp = StyleSheet.create({
   chipText:     { fontSize: 12, fontWeight: '700' as any, color: '#8A8A8E' },
   chipTextOn:   { color: COLORS.accent },
   btn:          { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 8 },
+  // Per-day reminder time rows
+  dayRow:       { flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#1A1A1E' },
+  dayRowMain:   { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8, paddingLeft: 24 },
+  dayRowLabel:  { color: COLORS.text.secondary, fontSize: 13 },
+  dayRowDefault:{ color: COLORS.text.muted, fontSize: 12 },
+  dayReset:     { paddingHorizontal: 12, paddingVertical: 8 },
+  dayResetText: { color: '#8A8A8E', fontSize: 11, fontWeight: '700' as any },
 });
 
 // ── Styles ────────────────────────────────────────────────────────────────────

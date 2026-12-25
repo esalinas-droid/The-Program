@@ -31,16 +31,23 @@ export async function requestNotificationPermissions(): Promise<boolean> {
 
 // ── 2. Daily training reminder ─────────────────────────────────────────────
 export async function scheduleDailyReminder(
-  timeStr: string,       // "HH:MM" e.g. "07:00"
+  timeStr: string,       // "HH:MM" e.g. "07:00" — the default time
   currentWeek: number,
-  programStartDate: string
+  programStartDate: string,
+  // Per-weekday overrides, JS getDay() keys as strings ('0'=Sun … '6'=Sat),
+  // values "HH:MM". Days absent from the map use timeStr. Empty/undefined →
+  // one plain daily trigger, exactly as before this option existed.
+  dayTimes?: Record<string, string> | null,
 ): Promise<void> {
   if (Platform.OS === 'web') return;
   await cancelDailyReminder();
 
-  const [hourStr, minuteStr] = timeStr.split(':');
-  const hour = parseInt(hourStr, 10);
-  const minute = parseInt(minuteStr, 10);
+  const parse = (t: string): [number, number] => {
+    const [h, m] = String(t || '').split(':');
+    const hour = parseInt(h, 10);
+    const minute = parseInt(m, 10);
+    return [Number.isFinite(hour) ? hour : 7, Number.isFinite(minute) ? minute : 0];
+  };
 
   // Generic reminder — the user's personalized session details are shown
   // on the Today page when they open the app. Notifications can't dynamically
@@ -48,23 +55,55 @@ export async function scheduleDailyReminder(
   const title = 'Training Tomorrow';
   const body = 'Check your program for tomorrow\'s session. Stay consistent!';
 
-  const id = await Notifications.scheduleNotificationAsync({
-    content: { title, body, sound: true },
-    trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.DAILY,
-      hour,
-      minute,
-    },
-  });
+  const overrides = dayTimes && Object.keys(dayTimes).length > 0 ? dayTimes : null;
 
-  await AsyncStorage.setItem(NOTIF_KEYS.DAILY, id);
+  if (!overrides) {
+    const [hour, minute] = parse(timeStr);
+    const id = await Notifications.scheduleNotificationAsync({
+      content: { title, body, sound: true },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.DAILY,
+        hour,
+        minute,
+      },
+    });
+    await AsyncStorage.setItem(NOTIF_KEYS.DAILY, id);
+    return;
+  }
+
+  // Per-day times: one weekly trigger per weekday at that day's effective time.
+  const ids: string[] = [];
+  for (let jsDay = 0; jsDay <= 6; jsDay++) {
+    const [hour, minute] = parse(overrides[String(jsDay)] ?? timeStr);
+    try {
+      const id = await Notifications.scheduleNotificationAsync({
+        content: { title, body, sound: true },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+          weekday: jsDay + 1, // expo weekly triggers: 1=Sunday … 7=Saturday
+          hour,
+          minute,
+        },
+      });
+      ids.push(id);
+    } catch { /* one bad day must not kill the rest */ }
+  }
+  await AsyncStorage.setItem(NOTIF_KEYS.DAILY, JSON.stringify(ids));
 }
 
 export async function cancelDailyReminder(): Promise<void> {
   if (Platform.OS === 'web') return;
-  const id = await AsyncStorage.getItem(NOTIF_KEYS.DAILY);
-  if (id) {
-    await Notifications.cancelScheduledNotificationAsync(id);
+  const raw = await AsyncStorage.getItem(NOTIF_KEYS.DAILY);
+  if (raw) {
+    // Either one plain id (single daily trigger) or a JSON array of ids
+    // (per-day weekly triggers).
+    let ids: string[] = [raw];
+    if (raw.startsWith('[')) {
+      try { ids = JSON.parse(raw); } catch { ids = [raw]; }
+    }
+    for (const id of ids) {
+      try { await Notifications.cancelScheduledNotificationAsync(id); } catch {}
+    }
     await AsyncStorage.removeItem(NOTIF_KEYS.DAILY);
   }
 }
@@ -275,7 +314,8 @@ export async function setupAllNotifications(profile: AthleteProfile): Promise<vo
     await scheduleDailyReminder(
       notifications.dailyReminderTime || '07:00',
       currentWeek,
-      programStartDate
+      programStartDate,
+      (notifications as any)?.dailyReminderDayTimes || null
     );
   } else {
     await cancelDailyReminder();
