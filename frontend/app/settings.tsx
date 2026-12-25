@@ -752,9 +752,14 @@ export default function SettingsScreen() {
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Sign Out', style: 'destructive', onPress: async () => {
-          await clearAuth();
-          await clearAthleteLocalState();
+          // Defensive order (Eric's Dec 24 logout crash): navigate FIRST so the
+          // tab tree unmounts and the alert dismisses, wait a beat, then run the
+          // two storage wipes one at a time, each isolated — a native storage
+          // exception here must never race the dismissing UI again.
           router.replace('/auth');
+          await new Promise(r => setTimeout(r, 400));
+          try { await clearAuth(); } catch { try { await clearAuth(); } catch {} }
+          try { await clearAthleteLocalState(); } catch {}
         }},
       ]
     );
@@ -778,9 +783,11 @@ export default function SettingsScreen() {
                 { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
               );
               if (!res.ok) throw new Error('Deletion failed. Please try again.');
-              await clearAuth();
-              await clearAthleteLocalState();
+              // Same defensive order as sign-out: navigate, settle, then wipe.
               router.replace('/auth');
+              await new Promise(r => setTimeout(r, 400));
+              try { await clearAuth(); } catch { try { await clearAuth(); } catch {} }
+              try { await clearAthleteLocalState(); } catch {}
             } catch (e: any) {
               Alert.alert('Error', e.message || 'Could not delete account. Please try again.');
             }
