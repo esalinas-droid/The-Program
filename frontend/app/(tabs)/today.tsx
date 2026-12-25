@@ -3162,6 +3162,11 @@ export default function TodayScreen() {
   // Rest-day screen: show the other-day session only on explicit request,
   // and remember today's rest-day reminder time (label like "3:00 PM").
   const [showRestPreview, setShowRestPreview] = useState(false);
+  // Imported-plan honesty (Eric, Dec 25): when the today-session fetch fails
+  // for a user whose active plan is imported, show a retry card instead of
+  // silently substituting the built-in template (which also drags in the
+  // auto warm-up drills the real plan never had).
+  const [planLoadFailed, setPlanLoadFailed] = useState(false);
   const [restReminderLabel, setRestReminderLabel] = useState<string | null>(null);
   const [standingRestLabel, setStandingRestLabel] = useState<string | null>(null);
   // Inline time picker for the rest-day reminders: which reminder it is
@@ -4601,12 +4606,17 @@ export default function TodayScreen() {
       // Load exercises from API — override hardcoded EXERCISES with plan-generated ones
       let sessionHasOwnWarmup = false;  // uploaded plan carries its own warm-up exercises
       let sessionIsImported   = false;  // today's session comes from an imported plan
+      let planFailedImported  = false;  // fetch failed AND the active plan is imported
+      setPlanLoadFailed(false);         // each rebuild attempt starts clean
       try {
         const session = await programApi.getTodaySession();
         setApiSession(session);
         sessionHasOwnWarmup = Array.isArray(session?.session?.exercises)
           && (session!.session!.exercises as any[]).some((e: any) => e?.category === 'warmup');
         sessionIsImported = (session as any)?.isImported === true;
+        // Remember what kind of plan is active, so a FAILED fetch later can
+        // tell an imported-plan user the truth instead of showing the template.
+        AsyncStorage.setItem('active_plan_imported', sessionIsImported ? 'true' : 'false').catch(() => {});
         // Adopt the server's week. The local profile only ever learns currentWeek
         // at onboarding (week 1), so without this every set logs as week 1 forever.
         try {
@@ -4796,6 +4806,17 @@ export default function TodayScreen() {
       } catch (err) {
         console.warn('[Today] API session fetch failed:', err);
         setSessionIsFromApi(false);  // offline template is on screen — say so
+        // Imported-plan honesty: a user whose active plan is imported gets a
+        // retry card, never the built-in template masquerading as their plan.
+        try {
+          const wasImported = await AsyncStorage.getItem('active_plan_imported');
+          if (wasImported === 'true') {
+            planFailedImported = true;
+            setPlanLoadFailed(true);
+            setExercises([]);   // drop the template that pre-filled the screen
+            setApiSession(null);
+          }
+        } catch { /* flag unreadable → keep legacy template behavior */ }
       }
 
       // ── Path-independent restore of added exercises ──────────────────────────
@@ -4897,6 +4918,7 @@ export default function TodayScreen() {
         //  (c) warm-ups removed by "Replace session" (on today's skip list)
         //      stay removed instead of resurrecting on the next focus.
         try {
+          if (planFailedImported) return;  // retry card is on screen — inject nothing
           if (sessionHasOwnWarmup) return;
           if (sessionIsImported) {
             const optIn = await AsyncStorage.getItem('auto_warmup_imported');
@@ -7646,7 +7668,16 @@ export default function TodayScreen() {
         }
       >
 
-        {restDayActive && (
+        {planLoadFailed && (
+          <View style={{ marginHorizontal: SPACING.lg, marginTop: SPACING.xl, padding: SPACING.lg, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#141418', alignItems: 'center' }}>
+            <MaterialCommunityIcons name="cloud-off-outline" size={28} color={COLORS.text.muted} />
+            <Text style={[s.sessionTitle, { marginTop: 10, fontSize: 17 }]}>Couldn't load today's session</Text>
+            <Text style={{ fontSize: 13, color: COLORS.text.muted, marginTop: 6, lineHeight: 19, textAlign: 'center' }}>
+              Your plan is safe — the app just couldn't reach it. Pull down to retry.
+            </Text>
+          </View>
+        )}
+        {!planLoadFailed && restDayActive && (
           <View style={{ marginHorizontal: SPACING.lg, marginTop: SPACING.md }}>
             {/* ── REST DAY CARD ── */}
             <Text style={s.contextLine}>{blockLabel}  ·  WEEK {week}</Text>
@@ -7752,7 +7783,7 @@ export default function TodayScreen() {
           </View>
         )}
 
-        {!restDayActive && (<>
+        {!planLoadFailed && !restDayActive && (<>
         {/* ── SESSION HEADER ── */}
         <View style={s.sessionHeader}>
           <Text style={s.contextLine}>
@@ -8282,7 +8313,7 @@ export default function TodayScreen() {
 
       {/* ── FIXED BOTTOM BAR ── (hidden on the rest-day screen: there is no
           session to finish, and "0/42 sets" belongs to another day's preview) */}
-      {!restDayActive && (
+      {!planLoadFailed && !restDayActive && (
       <View style={s.bottomBar}>
         <View style={s.bottomLeft}>
           <Text style={s.setsCount}>{loggedCount}/{totalSets}</Text>
