@@ -745,22 +745,43 @@ export default function SettingsScreen() {
     router.replace('/onboarding-intake');
   };
 
+  // Sign-out must never run a storage operation while a screen transition is
+  // in flight: the Dec 25 build-41 crash log caught a native storage call
+  // racing the screen-stack snapshot taken during router.replace's unmount,
+  // and that race black-screens build 42 too. So: wipe everything FIRST with
+  // the screen completely idle (each step time-boxed so a hung native call
+  // can't stall us), then restart the JS app cleanly with no transition at
+  // all — the root index redirects to /auth once the token is gone.
+  const timeBoxed = (work: () => Promise<unknown>, ms: number) =>
+    Promise.race([
+      (async () => { try { await work(); } catch {} })(),
+      new Promise<void>((r) => setTimeout(r, ms)),
+    ]);
+
+  async function wipeAndRestart() {
+    await timeBoxed(() => clearAuth(), 1500);
+    // Belt and braces for the "reopened still signed in" symptom: if the
+    // token survived an interrupted wipe, try once more.
+    await timeBoxed(async () => {
+      const leftover = await getAuthToken();
+      if (leftover) await clearAuth();
+    }, 1500);
+    await timeBoxed(() => clearAthleteLocalState(), 2500);
+    try {
+      await Updates.reloadAsync();
+    } catch {
+      // reloadAsync is unavailable in dev/web — fall back to navigation.
+      router.replace('/auth');
+    }
+  }
+
   function confirmSignOut() {
     Alert.alert(
       'Sign Out',
       'Are you sure you want to sign out?',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Sign Out', style: 'destructive', onPress: async () => {
-          // Defensive order (Eric's Dec 24 logout crash): navigate FIRST so the
-          // tab tree unmounts and the alert dismisses, wait a beat, then run the
-          // two storage wipes one at a time, each isolated — a native storage
-          // exception here must never race the dismissing UI again.
-          router.replace('/auth');
-          await new Promise(r => setTimeout(r, 400));
-          try { await clearAuth(); } catch { try { await clearAuth(); } catch {} }
-          try { await clearAthleteLocalState(); } catch {}
-        }},
+        { text: 'Sign Out', style: 'destructive', onPress: () => { wipeAndRestart().catch(() => {}); } },
       ]
     );
   }
@@ -783,11 +804,8 @@ export default function SettingsScreen() {
                 { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
               );
               if (!res.ok) throw new Error('Deletion failed. Please try again.');
-              // Same defensive order as sign-out: navigate, settle, then wipe.
-              router.replace('/auth');
-              await new Promise(r => setTimeout(r, 400));
-              try { await clearAuth(); } catch { try { await clearAuth(); } catch {} }
-              try { await clearAthleteLocalState(); } catch {}
+              // Same wipe-then-clean-restart as sign-out (see wipeAndRestart).
+              await wipeAndRestart();
             } catch (e: any) {
               Alert.alert('Error', e.message || 'Could not delete account. Please try again.');
             }
