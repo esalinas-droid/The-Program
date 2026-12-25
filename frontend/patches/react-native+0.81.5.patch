@@ -1,0 +1,26 @@
+diff --git a/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModule.mm b/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModule.mm
+index 2a67797..e556b71 100644
+--- a/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModule.mm
++++ b/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModule.mm
+@@ -435,7 +435,20 @@ void ObjCTurboModule::performVoidMethodInvocation(
+     @try {
+       [inv invokeWithTarget:strongModule];
+     } @catch (NSException *exception) {
+-      throw convertNSExceptionToJSError(runtime, exception, std::string{moduleName}, methodNameStr);
++      if (shouldVoidMethodsExecuteSync_) {
++        // Sync path runs on the JS thread, where building a JS error is safe.
++        throw convertNSExceptionToJSError(runtime, exception, std::string{moduleName}, methodNameStr);
++      }
++      // Async path runs on the module's own queue: building a JS error here
++      // mutates the Hermes runtime concurrently with the JS thread and
++      // corrupts the heap (observed as sign-out crashes on iOS 27.3.1).
++      // Nothing awaits a void method's result, so log and survive instead.
++      NSLog(
++          @"[TurboModule] Suppressed NSException '%@' (%@) thrown by void method %s.%s invoked off the JS thread",
++          exception.name,
++          exception.reason,
++          moduleName,
++          methodName);
+     } @finally {
+       [retainedObjectsForInvocation removeAllObjects];
+     }

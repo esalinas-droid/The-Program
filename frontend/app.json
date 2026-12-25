@@ -89,7 +89,15 @@
           "photosPermission": "Allow The Program to access your photos for uploading workout programs and medical documents."
         }
       ],
-      "expo-font"
+      "expo-font",
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "buildReactNativeFromSource": true
+          }
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true
