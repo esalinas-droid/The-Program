@@ -25,16 +25,16 @@ export const WEAKNESS_IMAGES: Record<string, any> = {
 
 // ── Equipment photos  (10 items have photos; rest show text chips) ───────────
 export const EQUIPMENT_IMAGES: Record<string, any> = {
-  'Safety Squat Bar (SSB)': require('../../assets/onboarding/equipment/safety-squat-bar.png'),
-  'Trap Bar / Hex Bar':     require('../../assets/onboarding/equipment/trap-bar.png'),
-  'Axle Bar':               require('../../assets/onboarding/equipment/axle-bar.png'),
-  'Log Bar':                require('../../assets/onboarding/equipment/log-press.png'),
-  'Yoke':                   require('../../assets/onboarding/equipment/yoke.png'),
-  'Farmer Handles':         require('../../assets/onboarding/equipment/farmers-handles.png'),
-  'Atlas Stones':           require('../../assets/onboarding/equipment/atlas-stones.png'),
-  'Sled / Push Sled':       require('../../assets/onboarding/equipment/prowler-sled.png'),
-  'Kettlebells':            require('../../assets/onboarding/equipment/kettlebells.png'),
-  'Sandbag':                require('../../assets/onboarding/equipment/sandbag.png'),
+  'Safety Squat Bar (SSB)': require('../../assets/onboarding/equipment/safety-squat-bar.jpg'),
+  'Trap Bar / Hex Bar':     require('../../assets/onboarding/equipment/trap-bar.jpg'),
+  'Axle Bar':               require('../../assets/onboarding/equipment/axle-bar.jpg'),
+  'Log Bar':                require('../../assets/onboarding/equipment/log-press.jpg'),
+  'Yoke':                   require('../../assets/onboarding/equipment/yoke.jpg'),
+  'Farmer Handles':         require('../../assets/onboarding/equipment/farmers-handles.jpg'),
+  'Atlas Stones':           require('../../assets/onboarding/equipment/atlas-stones.jpg'),
+  'Sled / Push Sled':       require('../../assets/onboarding/equipment/prowler-sled.jpg'),
+  'Kettlebells':            require('../../assets/onboarding/equipment/kettlebells.jpg'),
+  'Sandbag':                require('../../assets/onboarding/equipment/sandbag.jpg'),
 };
 
 // ── Anatomy body-map images  (used on injury step as a visual reference) ────
