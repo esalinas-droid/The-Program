@@ -777,6 +777,14 @@ export default function SettingsScreen() {
   }
 
   function confirmSignOut() {
+    // Alert.alert is a no-op on react-native-web, which silently broke
+    // sign-out on web; use the browser's own confirm there.
+    if (Platform.OS === 'web') {
+      if ((globalThis as any).confirm?.('Are you sure you want to sign out?')) {
+        wipeAndRestart().catch(() => {});
+      }
+      return;
+    }
     Alert.alert(
       'Sign Out',
       'Are you sure you want to sign out?',
