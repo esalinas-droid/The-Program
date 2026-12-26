@@ -143,6 +143,32 @@ export default function AuthScreen() {
   const [marketingOptIn, setMarketingOptIn] = useState(false);
   const slideAnim = useRef(new Animated.Value(0)).current;
 
+  // ── Crash diagnostics (Dec 25 sign-out saga) ──────────────────────────────
+  // After a failed launch or a caught fatal JS error, expo-updates keeps a
+  // log on the device. Surface the newest error here so a failure names
+  // itself instead of needing crash-log forensics. Harmless when empty.
+  const [diagLine, setDiagLine] = useState<string | null>(null);
+  const diagFull = useRef<string>('');
+  useEffect(() => {
+    (async () => {
+      try {
+        const Updates = require('expo-updates');
+        if (!Updates?.readLogEntriesAsync) return;
+        const entries = await Updates.readLogEntriesAsync(6 * 3600 * 1000);
+        const bad = (entries || []).filter((e: any) => e?.level === 'error' || e?.level === 'fatal');
+        if (!bad.length) return;
+        const last = bad[bad.length - 1];
+        const msg = String(last.message || last.code || 'unknown');
+        diagFull.current = bad.slice(-5).map((e: any) =>
+          `[${e.level}] ${new Date(e.timestamp).toLocaleTimeString()} ${e.code ?? ''} ${e.message ?? ''}`).join('\n\n');
+        setDiagLine(msg.slice(0, 110));
+      } catch { /* diagnostics must never break the auth screen */ }
+    })();
+  }, []);
+  const showDiagDetail = () => {
+    try { Alert.alert('Last recorded error', diagFull.current || diagLine || ''); } catch {}
+  };
+
   // ── C.2 — Google Sign-In ──────────────────────────────────────────────────
   const [request, response, promptAsync] = Google.useAuthRequest({
     androidClientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_ANDROID,
@@ -381,6 +407,14 @@ export default function AuthScreen() {
           </TouchableOpacity>
           <Text style={s.legalText}>.</Text>
         </View>
+
+        {diagLine ? (
+          <TouchableOpacity onPress={showDiagDetail} accessibilityRole="button" accessibilityLabel="Show error details">
+            <Text style={[s.legalText, { textAlign: 'center', marginTop: 6, opacity: 0.55 }]} numberOfLines={2}>
+              ⚠ Last error: {diagLine}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     );
   }
