@@ -8,6 +8,32 @@ import { setupAllNotifications } from '../src/utils/notifications';
 import { getStoredUser } from '../src/utils/auth';
 import { registerPurchasesAccount } from '../src/utils/purchases';
 import { COLORS } from '../src/constants/theme';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+// ── Fatal-error recorder (Dec 25 sign-out saga) ──────────────────────────────
+// The sign-out failure dies as a fatal JS error that no crash log captures.
+// Record every fatal error to storage the moment it happens, so the auth
+// screen's diagnostics line can show it after the relaunch. Chains to the
+// previous handler so normal fatal handling (expo-updates recovery) is
+// unchanged. Module scope: installs before anything else runs.
+try {
+  const EU: any = (globalThis as any).ErrorUtils;
+  if (EU?.getGlobalHandler && EU?.setGlobalHandler) {
+    const prev = EU.getGlobalHandler();
+    EU.setGlobalHandler((e: any, isFatal?: boolean) => {
+      try {
+        const rec = JSON.stringify({
+          message: String(e?.message ?? e).slice(0, 500),
+          stack: String(e?.stack ?? '').slice(0, 1200),
+          fatal: !!isFatal,
+          at: Date.now(),
+        });
+        AsyncStorage.setItem('last_fatal_error', rec).catch(() => {});
+      } catch { /* recording must never interfere with fatal handling */ }
+      if (prev) prev(e, isFatal);
+    });
+  }
+} catch { /* never block app start */ }
 
 export default function RootLayout() {
   useEffect(() => {

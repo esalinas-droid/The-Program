@@ -152,16 +152,37 @@ export default function AuthScreen() {
   useEffect(() => {
     (async () => {
       try {
-        const Updates = require('expo-updates');
-        if (!Updates?.readLogEntriesAsync) return;
-        const entries = await Updates.readLogEntriesAsync(6 * 3600 * 1000);
-        const bad = (entries || []).filter((e: any) => e?.level === 'error' || e?.level === 'fatal');
-        if (!bad.length) return;
-        const last = bad[bad.length - 1];
-        const msg = String(last.message || last.code || 'unknown');
-        diagFull.current = bad.slice(-5).map((e: any) =>
-          `[${e.level}] ${new Date(e.timestamp).toLocaleTimeString()} ${e.code ?? ''} ${e.message ?? ''}`).join('\n\n');
-        setDiagLine(msg.slice(0, 110));
+        const parts: string[] = [];
+        let line: string | null = null;
+        // 1) Our own fatal-error record (written by the _layout global handler
+        //    at the moment a fatal JS error happens — survives relaunch).
+        try {
+          const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+          const raw = await AsyncStorage.getItem('last_fatal_error');
+          if (raw) {
+            const rec = JSON.parse(raw);
+            if (rec && Date.now() - (rec.at || 0) < 24 * 3600 * 1000) {
+              line = String(rec.message || 'unknown');
+              parts.push(`[fatal js ${new Date(rec.at).toLocaleTimeString()}] ${rec.message}\n${rec.stack || ''}`);
+            }
+          }
+        } catch {}
+        // 2) expo-updates' own device log.
+        try {
+          const Updates = require('expo-updates');
+          if (Updates?.readLogEntriesAsync) {
+            const entries = await Updates.readLogEntriesAsync(6 * 3600 * 1000);
+            const bad = (entries || []).filter((e: any) => e?.level === 'error' || e?.level === 'fatal');
+            if (bad.length) {
+              if (!line) line = String(bad[bad.length - 1].message || bad[bad.length - 1].code || 'unknown');
+              parts.push(bad.slice(-5).map((e: any) =>
+                `[${e.level}] ${new Date(e.timestamp).toLocaleTimeString()} ${e.code ?? ''} ${e.message ?? ''}`).join('\n\n'));
+            }
+          }
+        } catch {}
+        if (!line) return;
+        diagFull.current = parts.join('\n\n────────\n\n');
+        setDiagLine(line.slice(0, 110));
       } catch { /* diagnostics must never break the auth screen */ }
     })();
   }, []);
