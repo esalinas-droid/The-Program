@@ -57,6 +57,19 @@ export async function storeUser(user: AuthUser): Promise<void> {
   await AsyncStorage.setItem(USER_KEY, JSON.stringify(user));
 }
 
+/**
+ * Sign-out wipe that never calls the native delete path. Every sign-out
+ * crash variant today (Dec 25) involved AsyncStorage key REMOVAL, while
+ * setItem (every sign-in) has never crashed, so this overwrites the keys
+ * with '' instead. All readers treat '' exactly like absent: getAuthToken
+ * and getStoredUser falsy-guard before use.
+ */
+export async function blankAuth(): Promise<void> {
+  _cachedToken = null;
+  try { await AsyncStorage.setItem(TOKEN_KEY, ''); } catch {}
+  try { await AsyncStorage.setItem(USER_KEY, ''); } catch {}
+}
+
 export async function clearAuth(): Promise<void> {
   _cachedToken = null;
   // One key at a time instead of multiRemove: every native sign-out crash

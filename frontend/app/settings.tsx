@@ -8,11 +8,11 @@ import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, FONTS, RADIUS } from '../src/constants/theme';
-import { getProfile, saveProfile, clearAthleteLocalState } from '../src/utils/storage';
+import { getProfile, saveProfile, clearAthleteLocalState, blankAthleteLocalState } from '../src/utils/storage';
 import { profileApi, planApi, authApi, coachApi, calendarApi, InjuryPreviewResult } from '../src/utils/api';
 import { TOUR_VERSION_CONSTANT } from '../src/components/TourOverlay';
 import { AthleteProfile, InjuryDetail } from '../src/types';
-import { clearAuth, getStoredUser, getAuthToken } from '../src/utils/auth';
+import { clearAuth, blankAuth, getStoredUser, getAuthToken } from '../src/utils/auth';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import Constants from 'expo-constants';
@@ -759,20 +759,21 @@ export default function SettingsScreen() {
     ]);
 
   async function wipeAndRestart() {
-    await timeBoxed(() => clearAuth(), 1500);
+    // Overwrite-only wipe: every Dec 25 sign-out crash variant involved the
+    // native key-REMOVAL path, while setItem (every sign-in) has never
+    // crashed. blankAuth/blankAthleteLocalState write '' instead of
+    // removing; all readers treat '' as absent. The in-place JS reload is
+    // also gone — the straight crash at 6:36 PM happened with it — so this
+    // ends in a plain navigation, the same move every sign-in performs.
+    await timeBoxed(() => blankAuth(), 1500);
     // Belt and braces for the "reopened still signed in" symptom: if the
     // token survived an interrupted wipe, try once more.
     await timeBoxed(async () => {
       const leftover = await getAuthToken();
-      if (leftover) await clearAuth();
+      if (leftover) await blankAuth();
     }, 1500);
-    await timeBoxed(() => clearAthleteLocalState(), 2500);
-    try {
-      await Updates.reloadAsync();
-    } catch {
-      // reloadAsync is unavailable in dev/web — fall back to navigation.
-      router.replace('/auth');
-    }
+    await timeBoxed(() => blankAthleteLocalState(), 2500);
+    router.replace('/auth');
   }
 
   function confirmSignOut() {

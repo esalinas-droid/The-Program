@@ -53,6 +53,33 @@ export async function clearAll(): Promise<void> {
  * today-screen state. Deliberately does NOT touch notification-ID or
  * push-token keys.
  */
+/**
+ * Overwrite-only variant of clearAthleteLocalState for sign-out and account
+ * deletion: writes '' to every athlete-scoped key instead of removing it.
+ * Every reader of these keys truthiness-guards before JSON.parse or compare,
+ * so '' behaves exactly like absent — and setItem avoids the native delete
+ * path implicated in every Dec 25 sign-out crash variant.
+ */
+export async function blankAthleteLocalState(): Promise<void> {
+  const keys = [
+    KEYS.PROFILE,
+    'today_set_values',
+    'today_logged_sets',
+    'today_added_sets',
+    'today_finished_date',
+    'tracker_finished_date',
+    'today_field_overrides',
+    'today_added_exercises',
+    'today_skipped_exercises',
+    'today_swaps',
+    'today_pending_invalidation',
+    'today_workout_timer',
+  ];
+  for (const k of keys) {
+    try { await AsyncStorage.setItem(k, ''); } catch (e) { console.error('blankAthleteLocalState error', k, e); }
+  }
+}
+
 export async function clearAthleteLocalState(): Promise<void> {
   // One key at a time instead of multiRemove — see clearAuth in auth.ts:
   // the batched wipe is where every native sign-out crash originated.
