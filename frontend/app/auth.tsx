@@ -154,6 +154,21 @@ export default function AuthScreen() {
       try {
         const parts: string[] = [];
         let line: string | null = null;
+        // 0) Suppressed native exception recorded by the build-43+ TurboModule
+        //    patch in NSUserDefaults — names the native module that threw.
+        try {
+          const RN = require('react-native');
+          if (RN.Platform?.OS === 'ios' && RN.Settings?.get) {
+            const rec = RN.Settings.get('tm_suppressed');
+            if (rec && typeof rec === 'string') {
+              const [name, site, reason, at] = rec.split('|');
+              if (Date.now() - Number(at || 0) < 24 * 3600 * 1000) {
+                line = `native ${site}: ${name}`;
+                parts.push(`[native ${new Date(Number(at)).toLocaleTimeString()}] ${site} threw ${name}: ${reason}`);
+              }
+            }
+          }
+        } catch {}
         // 1) Our own fatal-error record (written by the _layout global handler
         //    at the moment a fatal JS error happens — survives relaunch).
         try {

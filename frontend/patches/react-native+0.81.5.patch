@@ -1,8 +1,8 @@
 diff --git a/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModule.mm b/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModule.mm
-index 2a67797..e556b71 100644
+index 2a67797..a1ccefe 100644
 --- a/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModule.mm
 +++ b/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModule.mm
-@@ -435,7 +435,20 @@ void ObjCTurboModule::performVoidMethodInvocation(
+@@ -435,7 +435,29 @@ void ObjCTurboModule::performVoidMethodInvocation(
      @try {
        [inv invokeWithTarget:strongModule];
      } @catch (NSException *exception) {
@@ -15,6 +15,15 @@ index 2a67797..e556b71 100644
 +      // mutates the Hermes runtime concurrently with the JS thread and
 +      // corrupts the heap (observed as sign-out crashes on iOS 27.3.1).
 +      // Nothing awaits a void method's result, so log and survive instead.
++      // Persist the thrower to NSUserDefaults (separate from any JS storage,
++      // survives relaunch) so JS can show it: Settings.get('tm_suppressed').
++      @try {
++        NSString *tmRecord = [NSString stringWithFormat:@"%@|%s.%s|%@|%.0f",
++            exception.name, moduleName, methodName, exception.reason ?: @"",
++            [[NSDate date] timeIntervalSince1970] * 1000.0];
++        [[NSUserDefaults standardUserDefaults] setObject:tmRecord forKey:@"tm_suppressed"];
++      } @catch (NSException *ignored) {
++      }
 +      NSLog(
 +          @"[TurboModule] Suppressed NSException '%@' (%@) thrown by void method %s.%s invoked off the JS thread",
 +          exception.name,
