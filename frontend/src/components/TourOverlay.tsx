@@ -281,6 +281,10 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
     }
   }, [stepIdx, TOTAL, onComplete]);
 
+  const handleBack = useCallback(() => {
+    setStepIdx(i => Math.max(0, i - 1));
+  }, []);
+
   const handleSkip = useCallback(() => {
     onComplete();
   }, [onComplete]);
@@ -433,9 +437,14 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
                 <TouchableOpacity onPress={handleSkip} activeOpacity={0.7} hitSlop={HITSLOP}>
                   <Text style={s.skipBtnText}>Skip tour</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={s.ctaBtn} onPress={handleNext} activeOpacity={0.85} hitSlop={HITSLOP}>
-                  <Text style={s.ctaBtnText}>{isLast ? 'Done' : ctaLabel}</Text>
-                </TouchableOpacity>
+                <View style={s.navBtnRow}>
+                  <TouchableOpacity style={s.backBtn} onPress={handleBack} activeOpacity={0.85} hitSlop={HITSLOP}>
+                    <Text style={s.backBtnText}>Back</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={s.ctaBtn} onPress={handleNext} activeOpacity={0.85} hitSlop={HITSLOP}>
+                    <Text style={s.ctaBtnText}>{isLast ? 'Done' : 'Next'}</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             </View>
           </TouchableOpacity>
@@ -457,7 +466,10 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
               <Text style={s.tooltipBody}>{step.body}</Text>
               <View style={s.tooltipFooter}>
                 <TouchableOpacity onPress={handleSkip} activeOpacity={0.7}><Text style={s.skipBtnText}>Skip</Text></TouchableOpacity>
-                <TouchableOpacity style={s.ctaBtn} onPress={handleNext} activeOpacity={0.85}><Text style={s.ctaBtnText}>{ctaLabel}</Text></TouchableOpacity>
+                <View style={s.navBtnRow}>
+                  <TouchableOpacity style={s.backBtn} onPress={handleBack} activeOpacity={0.85}><Text style={s.backBtnText}>Back</Text></TouchableOpacity>
+                  <TouchableOpacity style={s.ctaBtn} onPress={handleNext} activeOpacity={0.85}><Text style={s.ctaBtnText}>{isLast ? 'Done' : 'Next'}</Text></TouchableOpacity>
+                </View>
               </View>
             </View>
           </TouchableOpacity>
@@ -611,6 +623,23 @@ const s = StyleSheet.create({
     fontSize:   FONTS.sizes.sm,
     fontWeight: FONTS.weights.bold,
     color:      COLORS.surface,
+  },
+  navBtnRow: {
+    flexDirection: 'row',
+    alignItems:    'center',
+    gap:           SPACING.sm,
+  },
+  backBtn: {
+    borderWidth:       1,
+    borderColor:       'rgba(255,255,255,0.35)',
+    borderRadius:      RADIUS.full,
+    paddingVertical:   SPACING.sm,
+    paddingHorizontal: SPACING.lg,
+  },
+  backBtnText: {
+    fontSize:   FONTS.sizes.sm,
+    fontWeight: FONTS.weights.bold,
+    color:      'rgba(255,255,255,0.85)',
   },
   skipBtn:     { alignItems: 'center', paddingVertical: SPACING.sm },
   skipBtnText: { fontSize: FONTS.sizes.sm, color: 'rgba(255,255,255,0.50)' },
