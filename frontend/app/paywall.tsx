@@ -11,7 +11,7 @@
 
 import React, { useEffect, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Platform,
+  View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Platform, Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
@@ -209,6 +209,17 @@ export default function PaywallScreen() {
                 least a day before it ends. One introductory month per account.
               </Text>
             )}
+            {/* App Store requires reachable Terms/Privacy on subscription paywalls;
+                same addresses as Settings → About & Legal. */}
+            <View style={s.legalRow}>
+              <TouchableOpacity onPress={() => Linking.openURL('https://theprogramapp.com/terms').catch(() => {})}>
+                <Text style={s.legalLink}>Terms of Use</Text>
+              </TouchableOpacity>
+              <Text style={s.legalDot}>·</Text>
+              <TouchableOpacity onPress={() => Linking.openURL('https://theprogramapp.com/privacy').catch(() => {})}>
+                <Text style={s.legalLink}>Privacy Policy</Text>
+              </TouchableOpacity>
+            </View>
             <TouchableOpacity onPress={() => router.push('/sample-program' as any)}>
               <Text style={s.restore}>See a sample program first</Text>
             </TouchableOpacity>
@@ -272,6 +283,9 @@ const s = StyleSheet.create({
   ctaText: { color: '#000', fontSize: FONTS.sizes.base, fontWeight: FONTS.weights.heavy, letterSpacing: 1 },
   fineprint: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, textAlign: 'center', marginTop: 10, lineHeight: 16 },
   restore: { color: COLORS.text.muted, fontSize: FONTS.sizes.sm, textAlign: 'center', marginTop: 14, textDecorationLine: 'underline' },
+  legalRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 8, marginTop: 12 },
+  legalLink: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, textDecorationLine: 'underline' },
+  legalDot: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs },
   packSection: { marginTop: 22 },
   packHeading: { color: COLORS.text.secondary, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.bold, textAlign: 'center', marginBottom: 10 },
   packRow: { flexDirection: 'row', gap: 10 },
