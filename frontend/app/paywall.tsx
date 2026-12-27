@@ -77,6 +77,10 @@ export default function PaywallScreen() {
             const pkgs = await getPaywallPackages();
             setPackages(pkgs);
             setAvailable(pkgs.length > 0);
+            // Preselect the monthly plan: its $0.99 intro is the lead offer.
+            const subsOnly = pkgs.filter(p => !(/import/i.test(p.identifier) || /import/i.test(p.title)));
+            const monthlyIdx = subsOnly.findIndex(p => p.period === 'monthly');
+            if (monthlyIdx >= 0) setSelected(monthlyIdx);
           }
         }
       } finally {
@@ -181,14 +185,30 @@ export default function PaywallScreen() {
               </TouchableOpacity>
             ))}
             <TouchableOpacity testID="paywall-buy" style={s.cta} onPress={handleBuy} disabled={buying} activeOpacity={0.85}>
-              {buying ? <ActivityIndicator color="#000" /> : <Text style={s.ctaText}>START — FIRST MONTH $0.99</Text>}
+              {buying ? (
+                <ActivityIndicator color="#000" />
+              ) : (
+                <Text style={s.ctaText}>
+                  {subs[selected]?.period === 'yearly'
+                    ? `START — ${subs[selected].priceString} / YEAR`
+                    : 'START — FIRST MONTH $0.99'}
+                </Text>
+              )}
             </TouchableOpacity>
-            <Text style={s.fineprint}>
-              $0.99 for your first month (includes 2 program imports and daily coach chat),
-              then $12.99/month unless you cancel in
-              {Platform.OS === 'ios' ? ' Settings → Apple Account → Subscriptions' : ' Google Play → Subscriptions'} at
-              least a day before it ends. One introductory month per account.
-            </Text>
+            {subs[selected]?.period === 'yearly' ? (
+              <Text style={s.fineprint}>
+                {subs[selected].priceString} per year, renewing yearly unless you cancel in
+                {Platform.OS === 'ios' ? ' Settings → Apple Account → Subscriptions' : ' Google Play → Subscriptions'} at
+                least a day before it renews. The yearly plan has no introductory price.
+              </Text>
+            ) : (
+              <Text style={s.fineprint}>
+                $0.99 for your first month (includes 2 program imports and daily coach chat),
+                then $12.99/month unless you cancel in
+                {Platform.OS === 'ios' ? ' Settings → Apple Account → Subscriptions' : ' Google Play → Subscriptions'} at
+                least a day before it ends. One introductory month per account.
+              </Text>
+            )}
             <TouchableOpacity onPress={() => router.push('/sample-program' as any)}>
               <Text style={s.restore}>See a sample program first</Text>
             </TouchableOpacity>

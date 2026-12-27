@@ -107,15 +107,18 @@ export async function getPaywallPackages(): Promise<PaywallPackage[]> {
   }
 }
 
-/** Returns true when the purchase completed and the entitlement is active.
- *  The backend learns about it from RevenueCat's webhook, not from here. */
+/** Returns ok when the store sheet completed and the user was charged.
+ *  purchasePackage resolving IS the success signal: a failure or a cancel
+ *  rejects instead. Consumables (import packs) are not attached to any
+ *  entitlement, so demanding an active entitlement here would call a real,
+ *  charged pack purchase a failure. The backend learns about every purchase
+ *  from RevenueCat's webhook, not from here. */
 export async function purchase(pkg: PaywallPackage): Promise<{ ok: boolean; cancelled: boolean }> {
   const Purchases = loadSdk();
   if (!Purchases || !_configured) return { ok: false, cancelled: false };
   try {
-    const { customerInfo } = await Purchases.purchasePackage(pkg.rcPackage);
-    const active = Object.keys(customerInfo?.entitlements?.active ?? {}).length > 0;
-    return { ok: active, cancelled: false };
+    await Purchases.purchasePackage(pkg.rcPackage);
+    return { ok: true, cancelled: false };
   } catch (e: any) {
     return { ok: false, cancelled: !!e?.userCancelled };
   }
