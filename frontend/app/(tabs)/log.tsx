@@ -1371,9 +1371,18 @@ export default function ScheduleScreen() {
         <>
           {/* Tracker header */}
           <View style={s.header}>
-            <View>
-              <Text style={s.headerTitle}>Schedule</Text>
-              <Text style={s.headerSub}>Tracker Mode</Text>
+            <View style={s.headerLeft}>
+              <TouchableOpacity
+                style={s.backBtn}
+                onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)' as any))}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <MaterialCommunityIcons name="arrow-left" size={22} color={TEXT} />
+              </TouchableOpacity>
+              <View>
+                <Text style={s.headerTitle}>Schedule</Text>
+                <Text style={s.headerSub}>Tracker Mode</Text>
+              </View>
             </View>
             <TouchableOpacity
               style={s.swapDaysBtn}
@@ -1466,7 +1475,15 @@ export default function ScheduleScreen() {
       <>
       {/* Part 1A: Header with WeekRing */}
       <View style={s.header}>
-        <View>
+        <View style={s.headerLeft}>
+          <TouchableOpacity
+            style={s.backBtn}
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)' as any))}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <MaterialCommunityIcons name="arrow-left" size={22} color={TEXT} />
+          </TouchableOpacity>
+          <View>
           <Text style={s.headerTitle}>Schedule</Text>
           {weekInfo.weekNumber > 0 && (
             <Text style={s.headerSub}>
@@ -1478,6 +1495,7 @@ export default function ScheduleScreen() {
                 ? ` · ${weekInfo.phaseName}` : ''}
             </Text>
           )}
+          </View>
         </View>
         {/* Part 1A: Week progress ring replaces swap button */}
         <WeekRing completed={weekStats.sessionsCompleted} total={weekStats.totalPlanned} />
@@ -1636,6 +1654,8 @@ export default function ScheduleScreen() {
 const s = StyleSheet.create({
   root:       { flex: 1, backgroundColor: BG },
   header:     { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', paddingHorizontal: 16, paddingTop: 12, paddingBottom: 12 },
+  headerLeft: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, flex: 1 },
+  backBtn:    { paddingTop: 3 },
   headerTitle:{ fontSize: 18, fontWeight: FONTS.weights.bold, color: COLORS.text.primary, letterSpacing: -0.3 },
   headerSub:  { fontSize: 12, color: COLORS.text.muted, marginTop: 2 },
 
