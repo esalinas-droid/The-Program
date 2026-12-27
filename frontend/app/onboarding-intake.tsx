@@ -1388,19 +1388,20 @@ export default function OnboardingIntake() {
                 onPress={() => toggleEquipment(label)}
                 activeOpacity={0.82}
               >
-                <View style={s.photoCardImgWrap}>
+                <View style={s.equipPhotoWrap}>
                   <Image source={img} style={s.photoCardImg} resizeMode="cover" />
                   {active && <View style={s.photoCardOverlay} />}
+                  {/* Name sits on the photo over a dark fade (full-photo card) */}
+                  <View style={s.photoCardLabelScrim}>
+                    <Text style={[s.photoCardLabel, s.photoCardLabelOnPhoto, active && s.photoCardLabelActive]} numberOfLines={2}>
+                      {label}
+                    </Text>
+                  </View>
                   {active && (
                     <View style={s.photoCardCheckBadge}>
                       <MaterialCommunityIcons name="check" size={12} color={COLORS.primary} />
                     </View>
                   )}
-                </View>
-                <View style={s.photoCardFooter}>
-                  <Text style={[s.photoCardLabel, active && s.photoCardLabelActive]} numberOfLines={2}>
-                    {label}
-                  </Text>
                 </View>
               </TouchableOpacity>
             );
@@ -2552,6 +2553,14 @@ const s = StyleSheet.create({
     elevation: 5,
   },
   photoCardImgWrap: { width: '100%', height: PHOTO_H, backgroundColor: '#0D0D0D' },
+  // Equipment cards: the square photo IS the card (full-photo card, no footer)
+  equipPhotoWrap:   { width: '100%', aspectRatio: 1, backgroundColor: '#0D0D0D' },
+  photoCardLabelScrim: {
+    position: 'absolute', left: 0, right: 0, bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    paddingHorizontal: SPACING.sm,
+    paddingTop: 7, paddingBottom: 8,
+  },
   photoCardImg:     { width: '100%', height: '100%' },
   photoCardOverlay: {
     ...StyleSheet.absoluteFillObject,
@@ -2573,6 +2582,7 @@ const s = StyleSheet.create({
     fontSize: 11, fontWeight: FONTS.weights.semibold as any,
     color: COLORS.text.secondary, lineHeight: 15,
   },
+  photoCardLabelOnPhoto: { color: 'rgba(255,255,255,0.92)' },
   photoCardLabelActive: { color: COLORS.accent },
   equipTextHeader: {
     fontSize: FONTS.sizes.xs, fontWeight: FONTS.weights.bold as any, color: COLORS.accent,
