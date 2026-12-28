@@ -8,7 +8,9 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { profileApi } from '../src/utils/api';
 
-const AI_CONSENT_KEY = 'ai_consent_v1';
+// v2 (Dec 28): the box now names the AI companies. Everyone re-agrees once,
+// including people who agreed to v1's anonymous "a secure AI service".
+const AI_CONSENT_KEY = 'ai_consent_v2';
 
 // ── Design tokens (inline to keep the file self-contained) ────────────────────
 const BG      = '#0A0A0C';
@@ -242,8 +244,16 @@ export default function OnboardingPathPicker() {
             <Text style={s.consentTitle}>Your coach runs on AI</Text>
             <Text style={s.consentBody}>
               To build your program and coach you, The Program sends your training
-              details — profile answers, lifts, logged sessions, injuries, and any
-              documents you upload — to a secure AI service for processing.
+              details to two AI companies. Anthropic (the maker of Claude) receives
+              your profile answers, lifts, logged sessions, injuries, coach
+              messages, and any documents or photos you upload — it builds your
+              plans, answers as your coach, and reads your imports.
+            </Text>
+            <Text style={s.consentBody}>
+              OpenAI receives your coach questions, a short search line built from
+              your goal and injuries, and the text of your uploads, to match them
+              against our training library — plus your voice recordings when you
+              talk to the coach, and the coach's replies when they are read aloud.
             </Text>
             <Text style={s.consentBody}>
               Your data is never sold, and you can delete your account and all of
