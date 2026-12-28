@@ -23,6 +23,7 @@ import {
   PaywallPackage,
 } from '../src/utils/purchases';
 import { refreshEntitlement } from '../src/utils/entitlements';
+import { getStoredUser } from '../src/utils/auth';
 
 const BG = '#0A0A0C';
 const CARD = '#111114';
@@ -67,27 +68,54 @@ export default function PaywallScreen() {
     }
   };
 
-  useEffect(() => {
-    (async () => {
-      try {
-        if (purchasesAvailable()) {
-          const prof: any = await profileApi.get().catch(() => null);
-          const uid = prof?.userId || prof?.id;
-          if (uid && (await configurePurchases(String(uid)))) {
-            const pkgs = await getPaywallPackages();
-            setPackages(pkgs);
-            setAvailable(pkgs.length > 0);
-            // Preselect the monthly plan: its $0.99 intro is the lead offer.
-            const subsOnly = pkgs.filter(p => !(/import/i.test(p.identifier) || /import/i.test(p.title)));
-            const monthlyIdx = subsOnly.findIndex(p => p.period === 'monthly');
-            if (monthlyIdx >= 0) setSelected(monthlyIdx);
-          }
-        }
-      } finally {
-        setLoading(false);
+  // Why plans didn't load, in the words a phone test needs. null = loaded.
+  const [failReason, setFailReason] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setFailReason(null);
+    try {
+      if (!purchasesAvailable()) return; // old binary / no store key: generic message below
+      // The signed-in user's own id. GET /profile strips both userId and id
+      // from its response, so reading it from there (the first attempt at
+      // this) always came back empty and configure never ran.
+      const stored = await getStoredUser();
+      let uid: string | undefined = stored?.userId || undefined;
+      if (!uid) {
+        const prof: any = await profileApi.get().catch(() => null);
+        uid = prof?.userId || prof?.id || undefined;
       }
-    })();
-  }, []);
+      if (!uid) {
+        setFailReason('No account id on this phone. Sign out and back in, then retry.');
+        return;
+      }
+      if (!(await configurePurchases(String(uid)))) {
+        setFailReason('Purchase setup failed to start.');
+        return;
+      }
+      let pkgs: PaywallPackage[];
+      try {
+        pkgs = await getPaywallPackages();
+      } catch (e: any) {
+        setFailReason(`Store lookup failed (${e?.code ?? e?.message ?? 'unknown error'}).`);
+        return;
+      }
+      if (pkgs.length === 0) {
+        setFailReason('The store returned no products.');
+        return;
+      }
+      setPackages(pkgs);
+      setAvailable(true);
+      // Preselect the monthly plan: its $0.99 intro is the lead offer.
+      const subsOnly = pkgs.filter(p => !(/import/i.test(p.identifier) || /import/i.test(p.title)));
+      const monthlyIdx = subsOnly.findIndex(p => p.period === 'monthly');
+      if (monthlyIdx >= 0) setSelected(monthlyIdx);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, []);
 
   // Consumable import packs (5/$4.99, 10/$9.99) live in the same offering;
   // split them from the subscription cards.
@@ -247,6 +275,17 @@ export default function PaywallScreen() {
               <Text style={s.restore}>Restore purchase</Text>
             </TouchableOpacity>
           </>
+        ) : failReason ? (
+          <View style={s.unavailable}>
+            <MaterialCommunityIcons name="alert-circle-outline" size={22} color={COLORS.text.muted} />
+            <View style={{ flex: 1 }}>
+              <Text style={s.unavailableTitle}>Plans couldn't load</Text>
+              <Text style={s.unavailableText}>{failReason}</Text>
+              <TouchableOpacity style={s.retryBtn} onPress={load} activeOpacity={0.85}>
+                <Text style={s.retryText}>Retry</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         ) : (
           <View style={s.unavailable}>
             <MaterialCommunityIcons name="progress-clock" size={22} color={COLORS.text.muted} />
@@ -294,5 +333,8 @@ const s = StyleSheet.create({
   packPrice: { color: GOLD, fontSize: FONTS.sizes.base, fontWeight: FONTS.weights.heavy, marginTop: 4 },
   packNote: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, textAlign: 'center', marginTop: 8 },
   unavailable: { flexDirection: 'row', gap: 10, alignItems: 'center', backgroundColor: CARD, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: BORDER, padding: 16 },
+  unavailableTitle: { color: COLORS.text.primary, fontSize: FONTS.sizes.base, fontWeight: FONTS.weights.bold, marginBottom: 4 },
+  retryBtn: { alignSelf: 'flex-start', marginTop: 10, borderWidth: 1, borderColor: BORDER, borderRadius: RADIUS.md, paddingHorizontal: 16, paddingVertical: 8 },
+  retryText: { color: COLORS.text.primary, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.semibold },
   unavailableText: { color: COLORS.text.muted, fontSize: FONTS.sizes.sm, flex: 1, lineHeight: 19 },
 });

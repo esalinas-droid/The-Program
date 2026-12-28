@@ -83,28 +83,26 @@ export interface PaywallPackage {
   rcPackage: any;               // pass back to purchase()
 }
 
-/** Current offering's packages, yearly first; [] when unavailable. */
+/** Current offering's packages, yearly first; [] when the offering is empty.
+ *  Store/network failures THROW (with RevenueCat's e.code when it has one)
+ *  so the paywall can say why plans didn't load instead of guessing. */
 export async function getPaywallPackages(): Promise<PaywallPackage[]> {
   const Purchases = loadSdk();
-  if (!Purchases || !_configured) return [];
-  try {
-    const offerings = await Purchases.getOfferings();
-    const pkgs = offerings?.current?.availablePackages ?? [];
-    const mapped: PaywallPackage[] = pkgs.map((p: any) => ({
-      identifier: p.identifier,
-      title: p.product?.title ?? '',
-      priceString: p.product?.priceString ?? '',
-      period:
-        p.packageType === 'ANNUAL' ? 'yearly'
-        : p.packageType === 'MONTHLY' ? 'monthly'
-        : 'other',
-      rcPackage: p,
-    }));
-    mapped.sort((a, b) => (a.period === 'yearly' ? -1 : b.period === 'yearly' ? 1 : 0));
-    return mapped;
-  } catch {
-    return [];
-  }
+  if (!Purchases || !_configured) throw new Error('purchases not configured');
+  const offerings = await Purchases.getOfferings();
+  const pkgs = offerings?.current?.availablePackages ?? [];
+  const mapped: PaywallPackage[] = pkgs.map((p: any) => ({
+    identifier: p.identifier,
+    title: p.product?.title ?? '',
+    priceString: p.product?.priceString ?? '',
+    period:
+      p.packageType === 'ANNUAL' ? 'yearly'
+      : p.packageType === 'MONTHLY' ? 'monthly'
+      : 'other',
+    rcPackage: p,
+  }));
+  mapped.sort((a, b) => (a.period === 'yearly' ? -1 : b.period === 'yearly' ? 1 : 0));
+  return mapped;
 }
 
 /** Returns ok when the store sheet completed and the user was charged.
