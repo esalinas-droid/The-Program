@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, SafeAreaView,
   StatusBar, Platform, ToastAndroid, Alert, ActivityIndicator, Modal,
@@ -7,6 +7,7 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { profileApi } from '../src/utils/api';
+import { getEntitlement, importMeter, ImportMeter } from '../src/utils/entitlements';
 
 // v2 (Dec 28): the box now names the AI companies. Everyone re-agrees once,
 // including people who agreed to v1's anonymous "a secure AI service".
@@ -80,7 +81,30 @@ export default function OnboardingPathPicker() {
       : '/onboarding-intake');
   };
 
+  // Import counter on the import card; null until the backend answers.
+  const [meter, setMeter] = useState<ImportMeter | null>(null);
+  useEffect(() => {
+    getEntitlement().then(e => setMeter(importMeter(e))).catch(() => {});
+  }, []);
+  // Show the counter when billing is live, or when packs were bought; with
+  // billing off and no packs, imports are unmetered and no number is honest.
+  const showMeter = !!meter && (meter.enforced || meter.packCredits > 0);
+
   const handleImport = () => {
+    // Out of imports (only while the backend enforces billing — a 0 with
+    // billing off never blocks anyone).
+    if (meter && meter.enforced && meter.total === 0) {
+      Alert.alert(
+        '0 imports left',
+        'Your saved plans and workout logs still work. To bring in a new program, get more imports.',
+        [
+          { text: 'Buy more imports', onPress: () => router.push('/paywall?group=import&packs=1' as any) },
+          { text: 'Get 8 a month with Pro', onPress: () => router.push('/paywall?group=import' as any) },
+          { text: 'Not now', style: 'cancel' },
+        ],
+      );
+      return;
+    }
     router.push('/import-document' as any);
   };
 
@@ -159,14 +183,21 @@ export default function OnboardingPathPicker() {
               <View style={s.cardText}>
                 <Text style={s.cardTitle}>Import my program</Text>
                 <Text style={s.cardDesc}>
-                  I have a coach-built program (PDF, doc, screenshot) — upload it and the app will extract the text
+                  Upload your coach's PDF, doc, spreadsheet or photo. One import turns one file into a plan.
                 </Text>
               </View>
             </View>
             <View style={s.cardFooter}>
               <View style={[s.pill, { backgroundColor: 'rgba(42,157,143,0.12)', borderColor: 'rgba(42,157,143,0.25)' }]}>
-                <Text style={[s.pillText, { color: TEAL }]}>Upload & extract</Text>
+                <Text style={[s.pillText, { color: TEAL }]}>
+                  {showMeter ? `${meter!.total} imports left` : 'Upload & extract'}
+                </Text>
               </View>
+              {showMeter && (
+                <TouchableOpacity onPress={() => router.push('/paywall?group=import&packs=1' as any)} hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
+                  <Text style={s.buyMoreLink}>Buy more</Text>
+                </TouchableOpacity>
+              )}
               <MaterialCommunityIcons name="chevron-right" size={20} color={MUTED} />
             </View>
           </TouchableOpacity>
@@ -321,6 +352,7 @@ const s = StyleSheet.create({
   pillGold:    { backgroundColor: 'rgba(201,168,76,0.1)', borderColor: 'rgba(201,168,76,0.3)' },
   pillMuted:   { backgroundColor: 'rgba(80,80,90,0.15)', borderColor: 'rgba(80,80,90,0.25)' },
   pillText:    { fontSize: 11, fontWeight: FONTS.semibold, letterSpacing: 0.3 },
+  buyMoreLink: { color: ACCENT, fontSize: 12, fontWeight: '700', textDecorationLine: 'underline' },
 
   footerNote:  { textAlign: 'center', fontSize: 12, color: MUTED, marginTop: 24 },
 });

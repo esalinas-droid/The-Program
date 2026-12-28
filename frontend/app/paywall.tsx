@@ -9,7 +9,7 @@
  * says purchases arrive with the next app version.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Platform, Linking,
 } from 'react-native';
@@ -22,7 +22,10 @@ import {
   purchasesAvailable, configurePurchases, getPaywallPackages, purchase, restorePurchases,
   PaywallPackage,
 } from '../src/utils/purchases';
-import { refreshEntitlement } from '../src/utils/entitlements';
+import {
+  refreshEntitlement, getEntitlement, importMeter, waitForImportCredits,
+  Entitlement, ImportMeter,
+} from '../src/utils/entitlements';
 import { getStoredUser } from '../src/utils/auth';
 
 const BG = '#0A0A0C';
@@ -48,7 +51,7 @@ const PRO_FEATURES: Array<{ icon: string; text: string }> = [
 
 export default function PaywallScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ group?: string }>();
+  const params = useLocalSearchParams<{ group?: string; packs?: string }>();
   const [loading, setLoading] = useState(true);
   const [buying, setBuying] = useState(false);
   const [packages, setPackages] = useState<PaywallPackage[]>([]);
@@ -70,6 +73,18 @@ export default function PaywallScreen() {
 
   // Why plans didn't load, in the words a phone test needs. null = loaded.
   const [failReason, setFailReason] = useState<string | null>(null);
+
+  // Import counter ("N imports left" on the packs section). Shown once the
+  // backend answers; with billing off it only appears when packs were bought.
+  const [meter, setMeter] = useState<ImportMeter | null>(null);
+  const refreshMeter = (ent?: Entitlement) => {
+    if (ent) { setMeter(importMeter(ent)); return; }
+    getEntitlement(true).then(e => setMeter(importMeter(e))).catch(() => {});
+  };
+
+  // "Buy more" everywhere opens this page at the packs: /paywall?packs=1
+  const scrollRef = useRef<ScrollView>(null);
+  const scrolledToPacks = useRef(false);
 
   const load = async () => {
     setLoading(true);
@@ -115,7 +130,7 @@ export default function PaywallScreen() {
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); refreshMeter(); }, []);
 
   // Consumable import packs (5/$4.99, 10/$9.99) live in the same offering;
   // split them from the subscription cards.
@@ -127,12 +142,26 @@ export default function PaywallScreen() {
     if (buying) return;
     setBuying(true);
     try {
+      const prevCredits = meter?.packCredits ?? 0;
       const res = await purchase(pkg);
       if (res.ok) {
-        await refreshEntitlement();
-        Alert.alert('Imports added', 'Your import pack is ready to use.', [
-          { text: 'OK', onPress: dismiss },
-        ]);
+        // The credit lands via RevenueCat's webhook, not this callback, so
+        // poll briefly before reading the new count.
+        const ent = await waitForImportCredits(prevCredits);
+        refreshMeter(ent);
+        const m = importMeter(ent);
+        const added = parseInt((pkg.identifier.match(/\d+/) || pkg.title.match(/\d+/) || [])[0] ?? '', 10);
+        const title = Number.isFinite(added) ? `${added} imports added` : 'Imports added';
+        const left = m.total > prevCredits ? m.total : null; // webhook may still be in flight
+        Alert.alert(
+          title,
+          `${left != null ? `You have ${left} imports left. ` : ''}Each one turns a file into a plan you can follow and log.`,
+          [
+            { text: 'Import a program now', onPress: () => router.push('/import-document' as any) },
+            { text: 'Buy more', onPress: () => {} },
+            { text: 'Done', onPress: dismiss },
+          ],
+        );
       } else if (!res.cancelled) {
         Alert.alert('Purchase failed', 'Nothing was charged. Please try again.');
       }
@@ -174,7 +203,7 @@ export default function PaywallScreen() {
 
   return (
     <SafeAreaView style={s.safe} edges={['top']}>
-      <ScrollView contentContainerStyle={s.scroll}>
+      <ScrollView ref={scrollRef} contentContainerStyle={s.scroll}>
         <TouchableOpacity testID="paywall-not-now" style={s.closeBtn} onPress={dismiss}>
           <Text style={s.closeText}>Not now</Text>
         </TouchableOpacity>
@@ -252,8 +281,24 @@ export default function PaywallScreen() {
               <Text style={s.restore}>See a sample program first</Text>
             </TouchableOpacity>
             {packs.length > 0 && (
-              <View style={s.packSection}>
-                <Text style={s.packHeading}>Just need an import?</Text>
+              <View
+                style={s.packSection}
+                onLayout={(e) => {
+                  // "Buy more" elsewhere deep-links here: /paywall?packs=1
+                  if (params.packs && !scrolledToPacks.current) {
+                    scrolledToPacks.current = true;
+                    scrollRef.current?.scrollTo({ y: e.nativeEvent.layout.y - 12, animated: true });
+                  }
+                }}
+              >
+                <View style={s.packHeadRow}>
+                  <Text style={s.packHeading}>Import packs</Text>
+                  {meter && (meter.enforced || meter.packCredits > 0) && (
+                    <View style={s.meterPill}>
+                      <Text style={s.meterPillText}>{meter.total} imports left</Text>
+                    </View>
+                  )}
+                </View>
                 <View style={s.packRow}>
                   {packs.map((p) => (
                     <TouchableOpacity
@@ -265,10 +310,16 @@ export default function PaywallScreen() {
                     >
                       <Text style={s.packTitle}>{p.title}</Text>
                       <Text style={s.packPrice}>{p.priceString}</Text>
+                      <View style={s.packBuyBtn}>
+                        <Text style={s.packBuyText}>Buy</Text>
+                      </View>
                     </TouchableOpacity>
                   ))}
                 </View>
-                <Text style={s.packNote}>One import = one Build Plan run on a document. Packs never expire.</Text>
+                <Text style={s.packNote}>
+                  One import turns one file into a plan. Running the same file again is free.
+                  Imports stay in your account until you use them.
+                </Text>
               </View>
             )}
             <TouchableOpacity onPress={handleRestore}>
@@ -326,12 +377,17 @@ const s = StyleSheet.create({
   legalLink: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, textDecorationLine: 'underline' },
   legalDot: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs },
   packSection: { marginTop: 22 },
-  packHeading: { color: COLORS.text.secondary, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.bold, textAlign: 'center', marginBottom: 10 },
+  packHeading: { color: COLORS.text.secondary, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.bold, textAlign: 'center' },
   packRow: { flexDirection: 'row', gap: 10 },
   packCard: { flex: 1, backgroundColor: CARD, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: BORDER, padding: 14, alignItems: 'center' },
   packTitle: { color: COLORS.text.primary, fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.bold, textAlign: 'center' },
   packPrice: { color: GOLD, fontSize: FONTS.sizes.base, fontWeight: FONTS.weights.heavy, marginTop: 4 },
   packNote: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, textAlign: 'center', marginTop: 8 },
+  packHeadRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10, marginBottom: 10 },
+  meterPill: { backgroundColor: 'rgba(77,206,166,0.12)', borderWidth: 1, borderColor: 'rgba(77,206,166,0.3)', borderRadius: RADIUS.full, paddingHorizontal: 10, paddingVertical: 3 },
+  meterPillText: { color: TEAL, fontSize: FONTS.sizes.xs, fontWeight: FONTS.weights.bold },
+  packBuyBtn: { marginTop: 8, backgroundColor: GOLD, borderRadius: RADIUS.md, paddingHorizontal: 18, paddingVertical: 6 },
+  packBuyText: { color: '#000', fontSize: FONTS.sizes.sm, fontWeight: FONTS.weights.heavy },
   unavailable: { flexDirection: 'row', gap: 10, alignItems: 'center', backgroundColor: CARD, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: BORDER, padding: 16 },
   unavailableTitle: { color: COLORS.text.primary, fontSize: FONTS.sizes.base, fontWeight: FONTS.weights.bold, marginBottom: 4 },
   retryBtn: { alignSelf: 'flex-start', marginTop: 10, borderWidth: 1, borderColor: BORDER, borderRadius: RADIUS.md, paddingHorizontal: 16, paddingVertical: 8 },

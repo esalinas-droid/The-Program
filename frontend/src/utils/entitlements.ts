@@ -20,6 +20,64 @@ export interface Entitlement {
   fetchedAt: number;
   /** Server kill-switch: locks and paywalls show only when true. */
   enforced?: boolean;
+  /** Purchased import-pack credits (webhook-fed; present even with billing off). */
+  importCredits?: number;
+  /** Remaining in whichever allowance currently serves (null = unlimited). */
+  importsRemaining?: number | null;
+  /** Which allowance serves next: pro_monthly | intro_allowance | credit | ... */
+  importReason?: string;
+  proMonthlyImportLimit?: number | null;
+  intro?: boolean;
+  introImportLimit?: number;
+}
+
+/** The import counter, resolved for display. planLeft/planLimit are the
+ *  subscription's own allowance (pro monthly, or the $0.99 intro's fixed
+ *  total); packCredits are purchased packs; total is what the user can run. */
+export interface ImportMeter {
+  enforced: boolean;
+  plan: 'free' | 'pro';
+  intro: boolean;
+  packCredits: number;
+  planLeft: number;
+  planLimit: number | null;
+  total: number;
+}
+
+export function importMeter(e: Entitlement): ImportMeter {
+  const packCredits = Math.max(0, e.importCredits ?? 0);
+  let planLeft = 0;
+  let planLimit: number | null = null;
+  if (e.plan === 'pro') {
+    if (e.intro) {
+      planLimit = e.introImportLimit ?? 2;
+      planLeft = e.importReason === 'intro_allowance' ? (e.importsRemaining ?? 0) : 0;
+    } else {
+      planLimit = e.proMonthlyImportLimit ?? null;
+      planLeft = e.importReason === 'pro_monthly' ? (e.importsRemaining ?? 0) : 0;
+    }
+  }
+  return {
+    enforced: e.enforced === true,
+    plan: e.plan,
+    intro: e.intro === true,
+    packCredits,
+    planLeft,
+    planLimit,
+    total: planLeft + packCredits,
+  };
+}
+
+/** Pack credits land via RevenueCat's webhook, not the purchase callback,
+ *  so after a pack purchase poll briefly until the count rises (or give up
+ *  and return the latest answer). */
+export async function waitForImportCredits(prevCredits: number, tries = 4, delayMs = 1500): Promise<Entitlement> {
+  let ent = await getEntitlement(true);
+  for (let i = 0; i < tries && (ent.importCredits ?? 0) <= prevCredits; i++) {
+    await new Promise(r => setTimeout(r, delayMs));
+    ent = await getEntitlement(true);
+  }
+  return ent;
 }
 
 let _mem: Entitlement | null = null;
@@ -44,6 +102,12 @@ export async function getEntitlement(force = false): Promise<Entitlement> {
       expiresAt: res.expiresAt,
       fetchedAt: now,
       enforced: (res as any).enforced === true,
+      importCredits: typeof (res as any).importCredits === 'number' ? (res as any).importCredits : 0,
+      importsRemaining: (res as any).importsRemaining ?? null,
+      importReason: (res as any).importReason,
+      proMonthlyImportLimit: (res as any).proMonthlyImportLimit ?? null,
+      intro: (res as any).intro === true,
+      introImportLimit: (res as any).introImportLimit,
     };
     _mem = ent;
     AsyncStorage.setItem(CACHE_KEY, JSON.stringify(ent)).catch(() => {});

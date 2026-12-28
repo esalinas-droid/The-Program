@@ -13,6 +13,7 @@ import { profileApi, planApi, authApi, coachApi, calendarApi, InjuryPreviewResul
 import { TOUR_VERSION_CONSTANT } from '../src/components/TourOverlay';
 import { AthleteProfile, InjuryDetail } from '../src/types';
 import { clearAuth, blankAuth, getStoredUser, getAuthToken } from '../src/utils/auth';
+import { getEntitlement, importMeter, ImportMeter } from '../src/utils/entitlements';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import Constants from 'expo-constants';
@@ -127,6 +128,11 @@ export default function SettingsScreen() {
   const [loading,        setLoading]        = useState(true);
   const [saving,         setSaving]         = useState(false);
   const [marketingOptIn, setMarketingOptIn] = useState(false);
+  // PROGRAM IMPORTS counter (billing-aware; hidden with billing off + no packs)
+  const [importsMeter, setImportsMeter] = useState<ImportMeter | null>(null);
+  useEffect(() => {
+    getEntitlement().then(e => setImportsMeter(importMeter(e))).catch(() => {});
+  }, []);
 
   // ── Inline edit state (injuries & weaknesses) ─────────────────────────────
   const [liveDetails,    setLiveDetails]    = useState<InjuryDetail[]>([]);
@@ -1462,6 +1468,69 @@ export default function SettingsScreen() {
           </TouchableOpacity>
         </View>
 
+        {/* ── PROGRAM IMPORTS (shown when billing is live, or packs were bought) ── */}
+        {importsMeter && (importsMeter.enforced || importsMeter.packCredits > 0) && (
+          <>
+            <SectionHeader title="PROGRAM IMPORTS" />
+            <View style={s.card}>
+              <Text style={imp.count}>{importsMeter.total} left</Text>
+              {importsMeter.plan === 'pro' ? (
+                <>
+                  <View style={imp.row}>
+                    <Text style={imp.rowLabel}>{importsMeter.intro ? 'Intro month' : 'Pro, this month'}</Text>
+                    <Text style={imp.rowValue}>
+                      {importsMeter.planLimit != null ? `${importsMeter.planLeft} of ${importsMeter.planLimit}` : 'Unlimited'}
+                    </Text>
+                  </View>
+                  <View style={imp.row}>
+                    <Text style={imp.rowLabel}>Import packs</Text>
+                    <Text style={imp.rowValue}>{importsMeter.packCredits}</Text>
+                  </View>
+                  <Text style={imp.note}>
+                    {importsMeter.intro
+                      ? `Your $0.99 first month includes ${importsMeter.planLimit ?? 2} imports total — they don't refill. Pack imports stay in your account until you use them.`
+                      : 'Your Pro imports are used first and refill on the 1st. Pack imports stay in your account until you use them.'}
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <Text style={imp.subtitle}>From your import pack</Text>
+                  <Text style={imp.note}>They stay in your account until you use them.</Text>
+                </>
+              )}
+              <TouchableOpacity
+                style={imp.primaryBtn}
+                activeOpacity={0.85}
+                onPress={() => {
+                  if (importsMeter.enforced && importsMeter.total === 0) {
+                    Alert.alert(
+                      '0 imports left',
+                      'Your saved plans and workout logs still work. To bring in a new program, get more imports.',
+                      [
+                        { text: 'Buy more imports', onPress: () => router.push('/paywall?group=import&packs=1' as any) },
+                        { text: 'Get 8 a month with Pro', onPress: () => router.push('/paywall?group=import' as any) },
+                        { text: 'Not now', style: 'cancel' },
+                      ],
+                    );
+                    return;
+                  }
+                  router.push('/import-document' as any);
+                }}
+              >
+                <Text style={imp.primaryBtnText}>Import a program</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={imp.secondaryBtn} activeOpacity={0.85} onPress={() => router.push('/paywall?group=import&packs=1' as any)}>
+                <Text style={imp.secondaryBtnText}>Buy more imports</Text>
+              </TouchableOpacity>
+              {importsMeter.plan !== 'pro' && (
+                <TouchableOpacity style={imp.secondaryBtn} activeOpacity={0.85} onPress={() => router.push('/paywall?group=import' as any)}>
+                  <Text style={imp.secondaryBtnText}>See The Program Pro</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </>
+        )}
+
         {/* ── BETA TESTER TOOLS (only visible when is_beta_tester=true) ── */}
         {profile?.is_beta_tester === true && (
           <>
@@ -2014,6 +2083,19 @@ const sh = StyleSheet.create({
     letterSpacing: 1.5, textTransform: 'uppercase',
     paddingHorizontal: SPACING.lg, paddingTop: SPACING.lg + 4, paddingBottom: SPACING.sm,
   },
+});
+
+const imp = StyleSheet.create({
+  count: { color: COLORS.text.primary, fontSize: 26, fontWeight: '800', marginBottom: 2 },
+  subtitle: { color: COLORS.text.secondary, fontSize: FONTS.sizes.sm, marginTop: 2 },
+  row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 },
+  rowLabel: { color: COLORS.text.secondary, fontSize: FONTS.sizes.sm },
+  rowValue: { color: COLORS.text.primary, fontSize: FONTS.sizes.sm, fontWeight: '700' },
+  note: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, lineHeight: 16, marginTop: 6 },
+  primaryBtn: { backgroundColor: '#C9A84C', borderRadius: RADIUS.lg, paddingVertical: 12, alignItems: 'center', marginTop: 14 },
+  primaryBtnText: { color: '#000', fontSize: FONTS.sizes.sm, fontWeight: '800' },
+  secondaryBtn: { borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)', borderRadius: RADIUS.lg, paddingVertical: 11, alignItems: 'center', marginTop: 8 },
+  secondaryBtnText: { color: COLORS.text.primary, fontSize: FONTS.sizes.sm, fontWeight: '700' },
 });
 
 function InfoRow({ label, value, last }: { label: string; value: string; last?: boolean }) {
