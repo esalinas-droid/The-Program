@@ -3,11 +3,11 @@ import {
   View, Text, TouchableOpacity, StyleSheet, SafeAreaView,
   StatusBar, Platform, ToastAndroid, Alert, ActivityIndicator, Modal,
 } from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { profileApi } from '../src/utils/api';
-import { getEntitlement, importMeter, ImportMeter } from '../src/utils/entitlements';
+import { getEntitlement, importMeter, importNoun, ImportMeter } from '../src/utils/entitlements';
 
 // v2 (Dec 28): the box now names the AI companies. Everyone re-agrees once,
 // including people who agreed to v1's anonymous "a secure AI service".
@@ -82,28 +82,41 @@ export default function OnboardingPathPicker() {
   };
 
   // Import counter on the import card; null until the backend answers.
+  // Re-read FRESH every time the screen comes back into view, so a pack or
+  // Pro bought on the plans page (or an import just run) shows at once
+  // instead of the 10-minute cache's old number.
   const [meter, setMeter] = useState<ImportMeter | null>(null);
-  useEffect(() => {
-    getEntitlement().then(e => setMeter(importMeter(e))).catch(() => {});
-  }, []);
+  useFocusEffect(
+    React.useCallback(() => {
+      getEntitlement(true).then(e => setMeter(importMeter(e))).catch(() => {});
+    }, [])
+  );
   // Show the counter when billing is live, or when packs were bought; with
   // billing off and no packs, imports are unmetered and no number is honest.
-  const showMeter = !!meter && (meter.enforced || meter.packCredits > 0);
+  // Unlimited Pro is never metered.
+  const showMeter = !!meter && !meter.unlimited && (meter.enforced || meter.packCredits > 0);
 
-  const handleImport = () => {
+  const handleImport = async () => {
     // Out of imports (only while the backend enforces billing — a 0 with
-    // billing off never blocks anyone).
-    if (meter && meter.enforced && meter.total === 0) {
-      Alert.alert(
-        '0 imports left',
-        'Your saved plans and workout logs still work. To bring in a new program, get more imports.',
-        [
-          { text: 'Buy more imports', onPress: () => router.push('/paywall?group=import&packs=1' as any) },
-          { text: 'Get 8 a month with Pro', onPress: () => router.push('/paywall?group=import' as any) },
-          { text: 'Not now', style: 'cancel' },
-        ],
-      );
-      return;
+    // billing off never blocks anyone, and unlimited Pro is never blocked).
+    // Never block on a stale 0: re-check fresh first, and if that check
+    // fails, let the import through — the backend is the real gate.
+    if (meter && meter.enforced && !meter.unlimited && meter.total === 0) {
+      let fresh: ImportMeter | null = null;
+      try { fresh = importMeter(await getEntitlement(true)); } catch {}
+      if (fresh) setMeter(fresh);
+      if (fresh && fresh.enforced && !fresh.unlimited && fresh.total === 0) {
+        Alert.alert(
+          '0 imports left',
+          'Your saved plans and workout logs still work. To bring in a new program, get more imports.',
+          [
+            { text: 'Buy more imports', onPress: () => router.push('/paywall?group=import&packs=1' as any) },
+            { text: 'Get 8 a month with Pro', onPress: () => router.push('/paywall?group=import' as any) },
+            { text: 'Not now', style: 'cancel' },
+          ],
+        );
+        return;
+      }
     }
     router.push('/import-document' as any);
   };
@@ -190,7 +203,7 @@ export default function OnboardingPathPicker() {
             <View style={s.cardFooter}>
               <View style={[s.pill, { backgroundColor: 'rgba(42,157,143,0.12)', borderColor: 'rgba(42,157,143,0.25)' }]}>
                 <Text style={[s.pillText, { color: TEAL }]}>
-                  {showMeter ? `${meter!.total} imports left` : 'Upload & extract'}
+                  {showMeter ? `${meter!.total} ${importNoun(meter!.total)} left` : 'Upload & extract'}
                 </Text>
               </View>
               {showMeter && (

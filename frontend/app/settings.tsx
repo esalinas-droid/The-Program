@@ -4,7 +4,7 @@ import {
   Alert, Switch, ActivityIndicator, TextInput, Modal, Platform,
   KeyboardAvoidingView, Image, Linking,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, FONTS, RADIUS } from '../src/constants/theme';
@@ -13,7 +13,7 @@ import { profileApi, planApi, authApi, coachApi, calendarApi, InjuryPreviewResul
 import { TOUR_VERSION_CONSTANT } from '../src/components/TourOverlay';
 import { AthleteProfile, InjuryDetail } from '../src/types';
 import { clearAuth, blankAuth, getStoredUser, getAuthToken } from '../src/utils/auth';
-import { getEntitlement, importMeter, ImportMeter } from '../src/utils/entitlements';
+import { getEntitlement, importMeter, importNoun, ImportMeter } from '../src/utils/entitlements';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import Constants from 'expo-constants';
@@ -128,11 +128,15 @@ export default function SettingsScreen() {
   const [loading,        setLoading]        = useState(true);
   const [saving,         setSaving]         = useState(false);
   const [marketingOptIn, setMarketingOptIn] = useState(false);
-  // PROGRAM IMPORTS counter (billing-aware; hidden with billing off + no packs)
+  // PROGRAM IMPORTS counter (billing-aware; hidden with billing off + no
+  // packs). Fresh on every focus, so a purchase or an import just finished
+  // shows at once instead of the 10-minute cache's old number.
   const [importsMeter, setImportsMeter] = useState<ImportMeter | null>(null);
-  useEffect(() => {
-    getEntitlement().then(e => setImportsMeter(importMeter(e))).catch(() => {});
-  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      getEntitlement(true).then(e => setImportsMeter(importMeter(e))).catch(() => {});
+    }, [])
+  );
 
   // ── Inline edit state (injuries & weaknesses) ─────────────────────────────
   const [liveDetails,    setLiveDetails]    = useState<InjuryDetail[]>([]);
@@ -1469,7 +1473,7 @@ export default function SettingsScreen() {
         </View>
 
         {/* ── PROGRAM IMPORTS (shown when billing is live, or packs were bought) ── */}
-        {importsMeter && (importsMeter.enforced || importsMeter.packCredits > 0) && (
+        {importsMeter && !importsMeter.unlimited && (importsMeter.enforced || importsMeter.packCredits > 0) && (
           <>
             <SectionHeader title="PROGRAM IMPORTS" />
             <View style={s.card}>
@@ -1501,18 +1505,25 @@ export default function SettingsScreen() {
               <TouchableOpacity
                 style={imp.primaryBtn}
                 activeOpacity={0.85}
-                onPress={() => {
-                  if (importsMeter.enforced && importsMeter.total === 0) {
-                    Alert.alert(
-                      '0 imports left',
-                      'Your saved plans and workout logs still work. To bring in a new program, get more imports.',
-                      [
-                        { text: 'Buy more imports', onPress: () => router.push('/paywall?group=import&packs=1' as any) },
-                        { text: 'Get 8 a month with Pro', onPress: () => router.push('/paywall?group=import' as any) },
-                        { text: 'Not now', style: 'cancel' },
-                      ],
-                    );
-                    return;
+                onPress={async () => {
+                  if (importsMeter.enforced && !importsMeter.unlimited && importsMeter.total === 0) {
+                    // Never block on the cached 0: re-check fresh first; if
+                    // that fails, let the import through (the backend gates).
+                    let fresh: ImportMeter | null = null;
+                    try { fresh = importMeter(await getEntitlement(true)); } catch {}
+                    if (fresh) setImportsMeter(fresh);
+                    if (fresh && fresh.enforced && !fresh.unlimited && fresh.total === 0) {
+                      Alert.alert(
+                        '0 imports left',
+                        'Your saved plans and workout logs still work. To bring in a new program, get more imports.',
+                        [
+                          { text: 'Buy more imports', onPress: () => router.push('/paywall?group=import&packs=1' as any) },
+                          { text: 'Get 8 a month with Pro', onPress: () => router.push('/paywall?group=import' as any) },
+                          { text: 'Not now', style: 'cancel' },
+                        ],
+                      );
+                      return;
+                    }
                   }
                   router.push('/import-document' as any);
                 }}

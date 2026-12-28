@@ -42,18 +42,29 @@ export interface ImportMeter {
   planLeft: number;
   planLimit: number | null;
   total: number;
+  /** Full-price Pro with no monthly cap: never meter, never block. */
+  unlimited: boolean;
+}
+
+/** "1 import", "2 imports". */
+export function importNoun(n: number): string {
+  return n === 1 ? 'import' : 'imports';
 }
 
 export function importMeter(e: Entitlement): ImportMeter {
   const packCredits = Math.max(0, e.importCredits ?? 0);
   let planLeft = 0;
   let planLimit: number | null = null;
+  let unlimited = false;
   if (e.plan === 'pro') {
     if (e.intro) {
       planLimit = e.introImportLimit ?? 2;
       planLeft = e.importReason === 'intro_allowance' ? (e.importsRemaining ?? 0) : 0;
     } else {
       planLimit = e.proMonthlyImportLimit ?? null;
+      // No monthly cap configured = unlimited Pro imports: a null limit must
+      // never read as a 0 that meters or blocks.
+      unlimited = planLimit == null;
       planLeft = e.importReason === 'pro_monthly' ? (e.importsRemaining ?? 0) : 0;
     }
   }
@@ -65,6 +76,7 @@ export function importMeter(e: Entitlement): ImportMeter {
     planLeft,
     planLimit,
     total: planLeft + packCredits,
+    unlimited,
   };
 }
 

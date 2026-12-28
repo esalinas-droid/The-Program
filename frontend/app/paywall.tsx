@@ -23,7 +23,7 @@ import {
   PaywallPackage,
 } from '../src/utils/purchases';
 import {
-  refreshEntitlement, getEntitlement, importMeter, waitForImportCredits,
+  refreshEntitlement, getEntitlement, importMeter, importNoun, waitForImportCredits,
   Entitlement, ImportMeter,
 } from '../src/utils/entitlements';
 import { getStoredUser } from '../src/utils/auth';
@@ -142,7 +142,17 @@ export default function PaywallScreen() {
     if (buying) return;
     setBuying(true);
     try {
-      const prevCredits = meter?.packCredits ?? 0;
+      // The baseline must be FRESH and must be pack credits, not the total:
+      // a stale or unloaded count would make the webhook wait end at once on
+      // old credits, and for Pro the total also moves with monthly imports.
+      let prevCredits = 0;
+      try {
+        const before = await getEntitlement(true);
+        prevCredits = Math.max(0, before.importCredits ?? 0);
+        setMeter(importMeter(before));
+      } catch {
+        prevCredits = meter?.packCredits ?? 0;
+      }
       const res = await purchase(pkg);
       if (res.ok) {
         // The credit lands via RevenueCat's webhook, not this callback, so
@@ -151,11 +161,13 @@ export default function PaywallScreen() {
         refreshMeter(ent);
         const m = importMeter(ent);
         const added = parseInt((pkg.identifier.match(/\d+/) || pkg.title.match(/\d+/) || [])[0] ?? '', 10);
-        const title = Number.isFinite(added) ? `${added} imports added` : 'Imports added';
-        const left = m.total > prevCredits ? m.total : null; // webhook may still be in flight
+        const title = Number.isFinite(added) ? `${added} ${importNoun(added)} added` : 'Imports added';
+        // Only claim a count once the credit actually landed (pack credits
+        // rose); otherwise the webhook is still in flight - say nothing stale.
+        const left = m.packCredits > prevCredits ? m.total : null;
         Alert.alert(
           title,
-          `${left != null ? `You have ${left} imports left. ` : ''}Each one turns a file into a plan you can follow and log.`,
+          `${left != null ? `You have ${left} ${importNoun(left)} left. ` : ''}Each one turns a file into a plan you can follow and log.`,
           [
             { text: 'Import a program now', onPress: () => router.push('/import-document' as any) },
             { text: 'Buy more', onPress: () => {} },
@@ -293,9 +305,9 @@ export default function PaywallScreen() {
               >
                 <View style={s.packHeadRow}>
                   <Text style={s.packHeading}>Import packs</Text>
-                  {meter && (meter.enforced || meter.packCredits > 0) && (
+                  {meter && !meter.unlimited && (meter.enforced || meter.packCredits > 0) && (
                     <View style={s.meterPill}>
-                      <Text style={s.meterPillText}>{meter.total} imports left</Text>
+                      <Text style={s.meterPillText}>{meter.total} {importNoun(meter.total)} left</Text>
                     </View>
                   )}
                 </View>
