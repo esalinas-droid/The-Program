@@ -41,7 +41,7 @@ export type TourTarget =
   | 'sessionCard'
   | 'coachCard'
   | 'settingsGear'
-  | 'tabSchedule'   // tab index 2
+  | 'tabCoach'      // tab index 2 (Home, Today, Coach, Track, Tools)
   | 'tabTrack'      // tab index 3
   | 'tabTools';     // tab index 4
 
@@ -83,9 +83,9 @@ const PROGRAM_STEPS: TourStep[] = [
     body: "Block, week, and what to focus on. The coach proactively flags things — missed sessions, pain reports, PR streaks — so you don't have to remember to ask.",
   },
   {
-    id: 'schedule', target: 'tabSchedule',
+    id: 'schedule', target: 'tabTools',
     title: 'Your week at a glance',
-    body: "Tap Schedule to see all sessions in this block. Today's card auto-expands. Tap any exercise's ⋮ to swap, skip, or get coach context.",
+    body: "Open Tools, then Schedule to see all sessions in this block. Today's card auto-expands. Tap any exercise's ⋮ to swap, skip, or get coach context.",
   },
   {
     id: 'track', target: 'tabTrack',
@@ -93,9 +93,9 @@ const PROGRAM_STEPS: TourStep[] = [
     body: 'Track shows your PRs across every lift. The board updates automatically when you hit a new max.',
   },
   {
-    id: 'coach_tab', target: 'tabTools',
+    id: 'coach_tab', target: 'tabCoach',
     title: 'Talk to your Pocket Coach',
-    body: "Tools holds your Coach. The coach knows your program, injuries, recent sessions, and PRs. Ask anything — or tap any 'Ask Coach' button across the app for contextual help.",
+    body: "Tap Coach. The coach knows your program, injuries, recent sessions, and PRs. Ask anything — or tap any 'Ask Coach' button across the app for contextual help.",
   },
   {
     id: 'settings', target: 'settingsGear',
@@ -123,9 +123,9 @@ const FREE_STEPS: TourStep[] = [
     body: 'Track shows your PRs across every lift. The board updates when you log a new max.',
   },
   {
-    id: 'coach_tab', target: 'tabTools',
+    id: 'coach_tab', target: 'tabCoach',
     title: 'Your Pocket Coach',
-    body: "The coach knows your training history — every logged session, every PR. Ask about programming, technique, injuries, anything.",
+    body: "Tap Coach. The coach knows your training history — every logged session, every PR. Ask about programming, technique, injuries, anything.",
   },
   {
     id: 'settings', target: 'settingsGear',
@@ -201,11 +201,11 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
     }
 
     // Tab-based targets — compute from screen geometry
-    if (step.target === 'tabSchedule' || step.target === 'tabTrack' || step.target === 'tabTools') {
+    if (step.target === 'tabCoach' || step.target === 'tabTrack' || step.target === 'tabTools') {
       const TAB_INDICES: Record<string, number> = {
-        tabSchedule: 2,
-        tabTrack:    3,
-        tabTools:    4,
+        tabCoach: 2,
+        tabTrack: 3,
+        tabTools: 4,
       };
       const tabIdx  = TAB_INDICES[step.target];
       const tabW    = SW / 5;
