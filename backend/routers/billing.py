@@ -432,8 +432,21 @@ async def revenuecat_webhook(request: Request, authorization: Optional[str] = He
 
     if event_type in _ACTIVATING_EVENTS:
         if event_type == "NON_RENEWING_PURCHASE":
-            # Consumable (an import bundle): credit it, don't flip plan.
             product_id = str(event.get("product_id") or "")
+            store = str(event.get("store") or "").upper()
+            period_type_nr = str(event.get("period_type") or "").upper()
+            # A granted (promotional) entitlement — RevenueCat dashboard or
+            # API "Grant entitlement" — arrives as NON_RENEWING_PURCHASE with
+            # store and period_type PROMOTIONAL and product_id rc_promo_*
+            # (per RevenueCat's customer-profile docs). That is Pro access,
+            # not an import pack. Its end arrives as a normal EXPIRATION.
+            if store == "PROMOTIONAL" or period_type_nr == "PROMOTIONAL" or product_id.startswith("rc_promo"):
+                update["status"] = "pro"
+                update["expiresAtMs"] = event.get("expiration_at_ms")
+                update["periodType"] = "PROMOTIONAL"
+                await db.entitlements.update_one({"userId": user_id}, {"$set": update}, upsert=True)
+                return {"ok": True, "applied": "pro_promotional"}
+            # Consumable (an import bundle): credit it, don't flip plan.
             credits = IMPORT_PACK_CREDITS.get(product_id)
             if credits is None:
                 logger.warning(f"[Billing] unknown consumable product_id={product_id!r} — crediting 1")

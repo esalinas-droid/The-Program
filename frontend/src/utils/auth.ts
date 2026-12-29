@@ -57,9 +57,27 @@ export async function storeUser(user: AuthUser): Promise<void> {
   await AsyncStorage.setItem(USER_KEY, JSON.stringify(user));
 }
 
+/**
+ * Sign-out wipe that never calls the native delete path. Every sign-out
+ * crash variant today (Dec 25) involved AsyncStorage key REMOVAL, while
+ * setItem (every sign-in) has never crashed, so this overwrites the keys
+ * with '' instead. All readers treat '' exactly like absent: getAuthToken
+ * and getStoredUser falsy-guard before use.
+ */
+export async function blankAuth(): Promise<void> {
+  _cachedToken = null;
+  try { await AsyncStorage.setItem(TOKEN_KEY, ''); } catch {}
+  try { await AsyncStorage.setItem(USER_KEY, ''); } catch {}
+}
+
 export async function clearAuth(): Promise<void> {
   _cachedToken = null;
-  await AsyncStorage.multiRemove([TOKEN_KEY, USER_KEY]);
+  // One key at a time instead of multiRemove: every native sign-out crash
+  // (Dec 24, Dec 25) died in a native exception thrown during the batched
+  // wipe, which React Native converts off-thread and corrupts the JS heap.
+  // Single removes keep each native call small and isolated.
+  try { await AsyncStorage.removeItem(TOKEN_KEY); } catch {}
+  try { await AsyncStorage.removeItem(USER_KEY); } catch {}
 }
 
 // ── Session Check ─────────────────────────────────────────────────────────────

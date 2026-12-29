@@ -4,21 +4,22 @@ import {
   Alert, Switch, ActivityIndicator, TextInput, Modal, Platform,
   KeyboardAvoidingView, Image, Linking,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, FONTS, RADIUS } from '../src/constants/theme';
-import { getProfile, saveProfile, clearAthleteLocalState } from '../src/utils/storage';
+import { getProfile, saveProfile, clearAthleteLocalState, blankAthleteLocalState } from '../src/utils/storage';
 import { profileApi, planApi, authApi, coachApi, calendarApi, InjuryPreviewResult } from '../src/utils/api';
 import { TOUR_VERSION_CONSTANT } from '../src/components/TourOverlay';
 import { AthleteProfile, InjuryDetail } from '../src/types';
-import { clearAuth, getStoredUser, getAuthToken } from '../src/utils/auth';
+import { clearAuth, blankAuth, getStoredUser, getAuthToken } from '../src/utils/auth';
+import { getEntitlement, importMeter, importNoun, ImportMeter } from '../src/utils/entitlements';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import AskCoachButton from '../src/components/AskCoachButton';
-import { rescheduleTrainingRemindersIfActive } from '../src/utils/notifications';
+import { rescheduleTrainingRemindersIfActive, scheduleDailyReminder, scheduleStandingRestRemindersUtil, cancelStandingRestRemindersUtil, getStandingRestReminder } from '../src/utils/notifications';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -127,6 +128,15 @@ export default function SettingsScreen() {
   const [loading,        setLoading]        = useState(true);
   const [saving,         setSaving]         = useState(false);
   const [marketingOptIn, setMarketingOptIn] = useState(false);
+  // PROGRAM IMPORTS counter (billing-aware; hidden with billing off + no
+  // packs). Fresh on every focus, so a purchase or an import just finished
+  // shows at once instead of the 10-minute cache's old number.
+  const [importsMeter, setImportsMeter] = useState<ImportMeter | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      getEntitlement(true).then(e => setImportsMeter(importMeter(e))).catch(() => {});
+    }, [])
+  );
 
   // ── Inline edit state (injuries & weaknesses) ─────────────────────────────
   const [liveDetails,    setLiveDetails]    = useState<InjuryDetail[]>([]);
@@ -240,6 +250,98 @@ export default function SettingsScreen() {
   // ── Rest-over notification sound (device-local; the Today screen reads this
   //    exact key when it schedules the rest-complete notification). Absent = on.
   const [restNotifSound, setRestNotifSound] = useState(true);
+  // Reminder times (Eric, Dec 24): the toggles existed but no time control.
+  // timePickerFor: which reminder the inline picker is editing.
+  // 'daily' | 'restday' | a JS weekday number 0–6 (per-day override picker).
+  const [timePickerFor, setTimePickerFor] = useState<null | 'daily' | 'restday' | number>(null);
+  // Per-day reminder times (Eric, Dec 25): collapsed by default.
+  const [showPerDayTimes, setShowPerDayTimes] = useState(false);
+  const [standingRestLabel2, setStandingRestLabel2] = useState<string | null>(null);
+  useEffect(() => {
+    getStandingRestReminder().then(r => setStandingRestLabel2(r?.label || null)).catch(() => {});
+  }, []);
+
+  const fmt12 = (h: number, m: number) => `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  const dailyTimeParts = (() => {
+    const t = String(profile?.notifications?.dailyReminderTime || '07:00').split(':');
+    const h = parseInt(t[0], 10); const m = parseInt(t[1], 10);
+    return { h: Number.isFinite(h) ? h : 7, m: Number.isFinite(m) ? m : 0 };
+  })();
+
+  // Per-day override map: JS getDay() keys as strings ('0'=Sun…'6'=Sat) → "HH:MM".
+  const dayTimes: Record<string, string> =
+    ((profile?.notifications as any)?.dailyReminderDayTimes as Record<string, string>) || {};
+
+  const parseHHMM = (t: string | undefined, fallback: { h: number; m: number }) => {
+    const parts = String(t || '').split(':');
+    const h = parseInt(parts[0], 10); const m = parseInt(parts[1], 10);
+    return Number.isFinite(h) && Number.isFinite(m) ? { h, m } : fallback;
+  };
+
+  const rescheduleDaily = async (notifs: any) => {
+    if (!profile) return;
+    if (notifs.dailyReminder ?? true) {
+      try {
+        await scheduleDailyReminder(
+          notifs.dailyReminderTime || '07:00',
+          profile.currentWeek || 1,
+          profile.programStartDate || '',
+          notifs.dailyReminderDayTimes || null,
+        );
+      } catch {}
+    }
+  };
+
+  const handleSetDailyTime = async (h: number, m: number) => {
+    setTimePickerFor(null);
+    if (!profile) return;
+    const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    const notifs = { ...profile.notifications, dailyReminderTime: timeStr };
+    await updateProfile({ notifications: notifs });
+    // Re-schedule right away if the daily reminder is on (otherwise the new
+    // time only takes effect the next time the toggle/app turns it on).
+    await rescheduleDaily(notifs);
+  };
+
+  const handleSetDayTime = async (jsDay: number, h: number, m: number) => {
+    setTimePickerFor(null);
+    if (!profile) return;
+    const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    const nextMap = { ...dayTimes, [String(jsDay)]: timeStr };
+    const notifs = { ...profile.notifications, dailyReminderDayTimes: nextMap } as any;
+    await updateProfile({ notifications: notifs });
+    await rescheduleDaily(notifs);
+  };
+
+  const handleClearDayTime = async (jsDay: number) => {
+    if (!profile) return;
+    const nextMap = { ...dayTimes };
+    delete nextMap[String(jsDay)];
+    const notifs = { ...profile.notifications, dailyReminderDayTimes: nextMap } as any;
+    await updateProfile({ notifications: notifs });
+    await rescheduleDaily(notifs);
+  };
+
+  const handleSetRestDayTime = async (h: number, m: number) => {
+    setTimePickerFor(null);
+    const label = fmt12(h, m);
+    const res = await scheduleStandingRestRemindersUtil(h, m, label);
+    if (res.status === 'ok') {
+      setStandingRestLabel2(label);
+      Alert.alert('Rest-day reminder set', `Every rest day (${res.restCount} day${res.restCount === 1 ? '' : 's'} this week) at ${label}.`);
+    } else if (res.status === 'no-permission') {
+      Alert.alert('Notifications are off', 'Enable notifications for The Program in your phone settings to get rest-day reminders.');
+    } else if (res.status === 'no-plan') {
+      Alert.alert('No plan sessions found this week', 'A rest-day reminder needs a plan to know which days are rest days.');
+    } else {
+      Alert.alert('Could not read your schedule', 'Try again in a moment.');
+    }
+  };
+
+  const handleRestDayOff = async () => {
+    await cancelStandingRestRemindersUtil();
+    setStandingRestLabel2(null);
+  };
   useEffect(() => {
     (async () => {
       try {
@@ -491,6 +593,17 @@ export default function SettingsScreen() {
   ];
   const trainingDaysCount = (profile as any)?.trainingDaysCount || 4;
 
+  // Deep link from the Schedule page: /settings?days=1 opens the editor.
+  const daysParam = useLocalSearchParams<{ days?: string }>().days;
+  const daysParamHandled = React.useRef(false);
+  useEffect(() => {
+    if (daysParam === '1' && profile && !daysParamHandled.current) {
+      daysParamHandled.current = true;
+      openDaysModal();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [daysParam, profile]);
+
   const openDaysModal = () => {
     const current: string[] = Array.isArray((profile as any)?.preferredDays)
       ? [...(profile as any).preferredDays] : [];
@@ -653,17 +766,52 @@ export default function SettingsScreen() {
     router.replace('/onboarding-intake');
   };
 
+  // Sign-out must never run a storage operation while a screen transition is
+  // in flight: the Dec 25 build-41 crash log caught a native storage call
+  // racing the screen-stack snapshot taken during router.replace's unmount,
+  // and that race black-screens build 42 too. So: wipe everything FIRST with
+  // the screen completely idle (each step time-boxed so a hung native call
+  // can't stall us), then restart the JS app cleanly with no transition at
+  // all — the root index redirects to /auth once the token is gone.
+  const timeBoxed = (work: () => Promise<unknown>, ms: number) =>
+    Promise.race([
+      (async () => { try { await work(); } catch {} })(),
+      new Promise<void>((r) => setTimeout(r, ms)),
+    ]);
+
+  async function wipeAndRestart() {
+    // Overwrite-only wipe: every Dec 25 sign-out crash variant involved the
+    // native key-REMOVAL path, while setItem (every sign-in) has never
+    // crashed. blankAuth/blankAthleteLocalState write '' instead of
+    // removing; all readers treat '' as absent. The in-place JS reload is
+    // also gone — the straight crash at 6:36 PM happened with it — so this
+    // ends in a plain navigation, the same move every sign-in performs.
+    await timeBoxed(() => blankAuth(), 1500);
+    // Belt and braces for the "reopened still signed in" symptom: if the
+    // token survived an interrupted wipe, try once more.
+    await timeBoxed(async () => {
+      const leftover = await getAuthToken();
+      if (leftover) await blankAuth();
+    }, 1500);
+    await timeBoxed(() => blankAthleteLocalState(), 2500);
+    router.replace('/auth');
+  }
+
   function confirmSignOut() {
+    // Alert.alert is a no-op on react-native-web, which silently broke
+    // sign-out on web; use the browser's own confirm there.
+    if (Platform.OS === 'web') {
+      if ((globalThis as any).confirm?.('Are you sure you want to sign out?')) {
+        wipeAndRestart().catch(() => {});
+      }
+      return;
+    }
     Alert.alert(
       'Sign Out',
       'Are you sure you want to sign out?',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Sign Out', style: 'destructive', onPress: async () => {
-          await clearAuth();
-          await clearAthleteLocalState();
-          router.replace('/auth');
-        }},
+        { text: 'Sign Out', style: 'destructive', onPress: () => { wipeAndRestart().catch(() => {}); } },
       ]
     );
   }
@@ -686,9 +834,8 @@ export default function SettingsScreen() {
                 { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
               );
               if (!res.ok) throw new Error('Deletion failed. Please try again.');
-              await clearAuth();
-              await clearAthleteLocalState();
-              router.replace('/auth');
+              // Same wipe-then-clean-restart as sign-out (see wipeAndRestart).
+              await wipeAndRestart();
             } catch (e: any) {
               Alert.alert('Error', e.message || 'Could not delete account. Please try again.');
             }
@@ -1108,6 +1255,62 @@ export default function SettingsScreen() {
             value={profile?.notifications?.dailyReminder ?? true}
             onToggle={() => toggleNotif('dailyReminder')}
           />
+          {(profile?.notifications?.dailyReminder ?? true) && (
+            timePickerFor === 'daily' ? (
+              <InlineTimePicker
+                initialHour={dailyTimeParts.h}
+                initialMinute={dailyTimeParts.m}
+                onSet={handleSetDailyTime}
+                onCancel={() => setTimePickerFor(null)}
+              />
+            ) : (
+              <TouchableOpacity onPress={() => setTimePickerFor('daily')} style={tp.timeRow}>
+                <Text style={tp.timeRowLabel}>Reminder time</Text>
+                <Text style={tp.timeRowValue}>{fmt12(dailyTimeParts.h, dailyTimeParts.m)}  ›</Text>
+              </TouchableOpacity>
+            )
+          )}
+          {(profile?.notifications?.dailyReminder ?? true) && (
+            <>
+              <TouchableOpacity onPress={() => setShowPerDayTimes(v => !v)} style={tp.timeRow}>
+                <Text style={tp.timeRowLabel}>Different times per day</Text>
+                <Text style={tp.timeRowValue}>
+                  {Object.keys(dayTimes).length > 0 ? 'On  ' : ''}{showPerDayTimes ? '▾' : '›'}
+                </Text>
+              </TouchableOpacity>
+              {showPerDayTimes && [1, 2, 3, 4, 5, 6, 0].map(jsDay => {
+                const dayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][jsDay];
+                const override = dayTimes[String(jsDay)];
+                const eff = parseHHMM(override, dailyTimeParts);
+                if (timePickerFor === jsDay) {
+                  return (
+                    <InlineTimePicker
+                      key={jsDay}
+                      initialHour={eff.h}
+                      initialMinute={eff.m}
+                      onSet={(h, m) => handleSetDayTime(jsDay, h, m)}
+                      onCancel={() => setTimePickerFor(null)}
+                    />
+                  );
+                }
+                return (
+                  <View key={jsDay} style={tp.dayRow}>
+                    <TouchableOpacity onPress={() => setTimePickerFor(jsDay)} style={tp.dayRowMain}>
+                      <Text style={tp.dayRowLabel}>{dayName}</Text>
+                      <Text style={override ? tp.timeRowValue : tp.dayRowDefault}>
+                        {fmt12(eff.h, eff.m)}{override ? '' : ' (default)'}
+                      </Text>
+                    </TouchableOpacity>
+                    {override ? (
+                      <TouchableOpacity onPress={() => handleClearDayTime(jsDay)} style={tp.dayReset}>
+                        <Text style={tp.dayResetText}>Reset</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </>
+          )}
           <SimpleNotifRow
             label="Recovery week alert"
             value={profile?.notifications?.deloadAlert ?? true}
@@ -1123,6 +1326,24 @@ export default function SettingsScreen() {
             value={profile?.notifications?.weeklyCheckin ?? true}
             onToggle={() => toggleNotif('weeklyCheckin')}
           />
+          {timePickerFor === 'restday' ? (
+            <InlineTimePicker
+              initialHour={15}
+              initialMinute={0}
+              onSet={handleSetRestDayTime}
+              onCancel={() => setTimePickerFor(null)}
+            />
+          ) : (
+            <TouchableOpacity
+              onPress={() => (standingRestLabel2 ? handleRestDayOff() : setTimePickerFor('restday'))}
+              style={tp.timeRow}
+            >
+              <Text style={tp.timeRowLabel}>Rest-day reminder</Text>
+              <Text style={tp.timeRowValue}>
+                {standingRestLabel2 ? `${standingRestLabel2} — tap to turn off` : 'Off  ›'}
+              </Text>
+            </TouchableOpacity>
+          )}
           <SimpleNotifRow
             label="Rest timer sound"
             value={restNotifSound}
@@ -1261,6 +1482,76 @@ export default function SettingsScreen() {
             </View>
           </TouchableOpacity>
         </View>
+
+        {/* ── PROGRAM IMPORTS (shown when billing is live, or packs were bought) ── */}
+        {importsMeter && !importsMeter.unlimited && (importsMeter.enforced || importsMeter.packCredits > 0) && (
+          <>
+            <SectionHeader title="PROGRAM IMPORTS" />
+            <View style={s.card}>
+              <Text style={imp.count}>{importsMeter.total} left</Text>
+              {importsMeter.plan === 'pro' ? (
+                <>
+                  <View style={imp.row}>
+                    <Text style={imp.rowLabel}>{importsMeter.intro ? 'Intro month' : 'Pro, this month'}</Text>
+                    <Text style={imp.rowValue}>
+                      {importsMeter.planLimit != null ? `${importsMeter.planLeft} of ${importsMeter.planLimit}` : 'Unlimited'}
+                    </Text>
+                  </View>
+                  <View style={imp.row}>
+                    <Text style={imp.rowLabel}>Import packs</Text>
+                    <Text style={imp.rowValue}>{importsMeter.packCredits}</Text>
+                  </View>
+                  <Text style={imp.note}>
+                    {importsMeter.intro
+                      ? `Your $0.99 first month includes ${importsMeter.planLimit ?? 2} imports total — they don't refill. Pack imports stay in your account until you use them.`
+                      : 'Your Pro imports are used first and refill on the 1st. Pack imports stay in your account until you use them.'}
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <Text style={imp.subtitle}>From your import pack</Text>
+                  <Text style={imp.note}>They stay in your account until you use them.</Text>
+                </>
+              )}
+              <TouchableOpacity
+                style={imp.primaryBtn}
+                activeOpacity={0.85}
+                onPress={async () => {
+                  if (importsMeter.enforced && !importsMeter.unlimited && importsMeter.total === 0) {
+                    // Never block on the cached 0: re-check fresh first; if
+                    // that fails, let the import through (the backend gates).
+                    let fresh: ImportMeter | null = null;
+                    try { fresh = importMeter(await getEntitlement(true)); } catch {}
+                    if (fresh) setImportsMeter(fresh);
+                    if (fresh && fresh.enforced && !fresh.unlimited && fresh.total === 0) {
+                      Alert.alert(
+                        '0 imports left',
+                        'Your saved plans and workout logs still work. To bring in a new program, get more imports.',
+                        [
+                          { text: 'Buy more imports', onPress: () => router.push('/paywall?group=import&packs=1' as any) },
+                          { text: 'Get 8 a month with Pro', onPress: () => router.push('/paywall?group=import' as any) },
+                          { text: 'Not now', style: 'cancel' },
+                        ],
+                      );
+                      return;
+                    }
+                  }
+                  router.push('/import-document' as any);
+                }}
+              >
+                <Text style={imp.primaryBtnText}>Import a program</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={imp.secondaryBtn} activeOpacity={0.85} onPress={() => router.push('/paywall?group=import&packs=1' as any)}>
+                <Text style={imp.secondaryBtnText}>Buy more imports</Text>
+              </TouchableOpacity>
+              {importsMeter.plan !== 'pro' && (
+                <TouchableOpacity style={imp.secondaryBtn} activeOpacity={0.85} onPress={() => router.push('/paywall?group=import' as any)}>
+                  <Text style={imp.secondaryBtnText}>See The Program Pro</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </>
+        )}
 
         {/* ── BETA TESTER TOOLS (only visible when is_beta_tester=true) ── */}
         {profile?.is_beta_tester === true && (
@@ -1816,6 +2107,19 @@ const sh = StyleSheet.create({
   },
 });
 
+const imp = StyleSheet.create({
+  count: { color: COLORS.text.primary, fontSize: 26, fontWeight: '800', marginBottom: 2 },
+  subtitle: { color: COLORS.text.secondary, fontSize: FONTS.sizes.sm, marginTop: 2 },
+  row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 },
+  rowLabel: { color: COLORS.text.secondary, fontSize: FONTS.sizes.sm },
+  rowValue: { color: COLORS.text.primary, fontSize: FONTS.sizes.sm, fontWeight: '700' },
+  note: { color: COLORS.text.muted, fontSize: FONTS.sizes.xs, lineHeight: 16, marginTop: 6 },
+  primaryBtn: { backgroundColor: '#C9A84C', borderRadius: RADIUS.lg, paddingVertical: 12, alignItems: 'center', marginTop: 14 },
+  primaryBtnText: { color: '#000', fontSize: FONTS.sizes.sm, fontWeight: '800' },
+  secondaryBtn: { borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)', borderRadius: RADIUS.lg, paddingVertical: 11, alignItems: 'center', marginTop: 8 },
+  secondaryBtnText: { color: COLORS.text.primary, fontSize: FONTS.sizes.sm, fontWeight: '700' },
+});
+
 function InfoRow({ label, value, last }: { label: string; value: string; last?: boolean }) {
   return (
     <View style={[ir.row, !last && { borderBottomWidth: 1, borderBottomColor: '#1A1A1E' }]}>
@@ -1846,6 +2150,61 @@ function SimpleNotifRow({ label, value, onToggle, last }: { label: string; value
 const nr = StyleSheet.create({
   row:   { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 11 },
   label: { color: '#E8E8E6', fontSize: 14, fontWeight: '500' as any },
+});
+
+// ── Inline hour/minute picker (JS-only: the native build carries no
+//    date-picker module, and Settings must stay OTA-updatable) ────────────────
+function InlineTimePicker({ initialHour, initialMinute, onSet, onCancel }: {
+  initialHour: number; initialMinute: number;
+  onSet: (h: number, m: number) => void; onCancel: () => void;
+}) {
+  const [h, setH] = useState(initialHour);
+  const [m, setM] = useState([0, 15, 30, 45].includes(initialMinute) ? initialMinute : 0);
+  const fmt = (hh: number, mm: number) => `${((hh + 11) % 12) + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`;
+  return (
+    <View style={tp.box}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+        {Array.from({ length: 17 }, (_, i) => i + 5).map(hr => (
+          <TouchableOpacity key={hr} onPress={() => setH(hr)} style={[tp.chip, h === hr && tp.chipOn]}>
+            <Text style={[tp.chipText, h === hr && tp.chipTextOn]}>{((hr + 11) % 12) + 1} {hr < 12 ? 'AM' : 'PM'}</Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+      <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+        {[0, 15, 30, 45].map(mm => (
+          <TouchableOpacity key={mm} onPress={() => setM(mm)} style={[tp.chip, { flex: 1, alignItems: 'center' }, m === mm && tp.chipOn]}>
+            <Text style={[tp.chipText, m === mm && tp.chipTextOn]}>:{String(mm).padStart(2, '0')}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+        <TouchableOpacity onPress={onCancel} style={[tp.btn, { borderWidth: 1, borderColor: '#2A2A2E' }]}>
+          <Text style={[tp.chipText]}>Cancel</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => onSet(h, m)} style={[tp.btn, { backgroundColor: COLORS.accent }]}>
+          <Text style={{ fontSize: 12, fontWeight: '800', color: '#141414' }}>Set {fmt(h, m)}</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+const tp = StyleSheet.create({
+  timeRow:      { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 9, paddingLeft: 12, borderBottomWidth: 1, borderBottomColor: '#1A1A1E' },
+  timeRowLabel: { color: COLORS.text.muted, fontSize: 13 },
+  timeRowValue: { color: COLORS.accent, fontSize: 13, fontWeight: '700' as any },
+  box:          { marginVertical: 8, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#2A2A2E', backgroundColor: '#141418' },
+  chip:         { paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#2A2A2E' },
+  chipOn:       { borderColor: COLORS.accent, backgroundColor: COLORS.accent + '22' },
+  chipText:     { fontSize: 12, fontWeight: '700' as any, color: '#8A8A8E' },
+  chipTextOn:   { color: COLORS.accent },
+  btn:          { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 8 },
+  // Per-day reminder time rows
+  dayRow:       { flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#1A1A1E' },
+  dayRowMain:   { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8, paddingLeft: 24 },
+  dayRowLabel:  { color: COLORS.text.secondary, fontSize: 13 },
+  dayRowDefault:{ color: COLORS.text.muted, fontSize: 12 },
+  dayReset:     { paddingHorizontal: 12, paddingVertical: 8 },
+  dayResetText: { color: '#8A8A8E', fontSize: 11, fontWeight: '700' as any },
 });
 
 // ── Styles ────────────────────────────────────────────────────────────────────

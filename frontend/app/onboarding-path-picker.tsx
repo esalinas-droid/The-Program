@@ -1,14 +1,17 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, SafeAreaView,
   StatusBar, Platform, ToastAndroid, Alert, ActivityIndicator, Modal,
 } from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { profileApi } from '../src/utils/api';
+import { getEntitlement, importMeter, importNoun, ImportMeter } from '../src/utils/entitlements';
 
-const AI_CONSENT_KEY = 'ai_consent_v1';
+// v2 (Dec 28): the box now names the AI companies. Everyone re-agrees once,
+// including people who agreed to v1's anonymous "a secure AI service".
+const AI_CONSENT_KEY = 'ai_consent_v2';
 
 // ── Design tokens (inline to keep the file self-contained) ────────────────────
 const BG      = '#0A0A0C';
@@ -78,7 +81,43 @@ export default function OnboardingPathPicker() {
       : '/onboarding-intake');
   };
 
-  const handleImport = () => {
+  // Import counter on the import card; null until the backend answers.
+  // Re-read FRESH every time the screen comes back into view, so a pack or
+  // Pro bought on the plans page (or an import just run) shows at once
+  // instead of the 10-minute cache's old number.
+  const [meter, setMeter] = useState<ImportMeter | null>(null);
+  useFocusEffect(
+    React.useCallback(() => {
+      getEntitlement(true).then(e => setMeter(importMeter(e))).catch(() => {});
+    }, [])
+  );
+  // Show the counter when billing is live, or when packs were bought; with
+  // billing off and no packs, imports are unmetered and no number is honest.
+  // Unlimited Pro is never metered.
+  const showMeter = !!meter && !meter.unlimited && (meter.enforced || meter.packCredits > 0);
+
+  const handleImport = async () => {
+    // Out of imports (only while the backend enforces billing — a 0 with
+    // billing off never blocks anyone, and unlimited Pro is never blocked).
+    // Never block on a stale 0: re-check fresh first, and if that check
+    // fails, let the import through — the backend is the real gate.
+    if (meter && meter.enforced && !meter.unlimited && meter.total === 0) {
+      let fresh: ImportMeter | null = null;
+      try { fresh = importMeter(await getEntitlement(true)); } catch {}
+      if (fresh) setMeter(fresh);
+      if (fresh && fresh.enforced && !fresh.unlimited && fresh.total === 0) {
+        Alert.alert(
+          '0 imports left',
+          'Your saved plans and workout logs still work. To bring in a new program, get more imports.',
+          [
+            { text: 'Buy more imports', onPress: () => router.push('/paywall?group=import&packs=1' as any) },
+            { text: 'Get 8 a month with Pro', onPress: () => router.push('/paywall?group=import' as any) },
+            { text: 'Not now', style: 'cancel' },
+          ],
+        );
+        return;
+      }
+    }
     router.push('/import-document' as any);
   };
 
@@ -157,14 +196,21 @@ export default function OnboardingPathPicker() {
               <View style={s.cardText}>
                 <Text style={s.cardTitle}>Import my program</Text>
                 <Text style={s.cardDesc}>
-                  I have a coach-built program (PDF, doc, screenshot) — upload it and the app will extract the text
+                  Upload your coach's PDF, doc, spreadsheet or photo. One import turns one file into a plan.
                 </Text>
               </View>
             </View>
             <View style={s.cardFooter}>
               <View style={[s.pill, { backgroundColor: 'rgba(42,157,143,0.12)', borderColor: 'rgba(42,157,143,0.25)' }]}>
-                <Text style={[s.pillText, { color: TEAL }]}>Upload & extract</Text>
+                <Text style={[s.pillText, { color: TEAL }]}>
+                  {showMeter ? `${meter!.total} ${importNoun(meter!.total)} left` : 'Upload & extract'}
+                </Text>
               </View>
+              {showMeter && (
+                <TouchableOpacity onPress={() => router.push('/paywall?group=import&packs=1' as any)} hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
+                  <Text style={s.buyMoreLink}>Buy more</Text>
+                </TouchableOpacity>
+              )}
               <MaterialCommunityIcons name="chevron-right" size={20} color={MUTED} />
             </View>
           </TouchableOpacity>
@@ -242,8 +288,16 @@ export default function OnboardingPathPicker() {
             <Text style={s.consentTitle}>Your coach runs on AI</Text>
             <Text style={s.consentBody}>
               To build your program and coach you, The Program sends your training
-              details — profile answers, lifts, logged sessions, injuries, and any
-              documents you upload — to a secure AI service for processing.
+              details to two AI companies. Anthropic (the maker of Claude) receives
+              your profile answers, lifts, logged sessions, injuries, coach
+              messages, and any documents or photos you upload — it builds your
+              plans, answers as your coach, and reads your imports.
+            </Text>
+            <Text style={s.consentBody}>
+              OpenAI receives your coach questions, a short search line built from
+              your goal and injuries, and the text of your uploads, to match them
+              against our training library — plus your voice recordings when you
+              talk to the coach, and the coach's replies when they are read aloud.
             </Text>
             <Text style={s.consentBody}>
               Your data is never sold, and you can delete your account and all of
@@ -311,6 +365,7 @@ const s = StyleSheet.create({
   pillGold:    { backgroundColor: 'rgba(201,168,76,0.1)', borderColor: 'rgba(201,168,76,0.3)' },
   pillMuted:   { backgroundColor: 'rgba(80,80,90,0.15)', borderColor: 'rgba(80,80,90,0.25)' },
   pillText:    { fontSize: 11, fontWeight: FONTS.semibold, letterSpacing: 0.3 },
+  buyMoreLink: { color: ACCENT, fontSize: 12, fontWeight: '700', textDecorationLine: 'underline' },
 
   footerNote:  { textAlign: 'center', fontSize: 12, color: MUTED, marginTop: 24 },
 });

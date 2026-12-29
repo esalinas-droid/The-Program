@@ -423,8 +423,9 @@ export default function BuildPlanScreen() {
           <View style={s.lastImportNote}>
             <MaterialCommunityIcons name="information-outline" size={16} color={COLORS.accent} />
             <Text style={s.lastImportNoteText}>
-              Heads-up: this used your last included import. Re-running this same
-              file stays free; import packs top you up anytime.
+              Heads-up: this used your last included import. Running the same
+              file again is free, and import packs stay in your account until
+              you use them — Buy more imports lives in Settings.
             </Text>
           </View>
         )}

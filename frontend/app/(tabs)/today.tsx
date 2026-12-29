@@ -12,6 +12,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { getAuthToken } from '../../src/utils/auth';
 import { extraWorkoutName } from '../../src/utils/extraWorkouts';
+import { requestNotificationPermissions, scheduleStandingRestRemindersUtil, cancelStandingRestRemindersUtil } from '../../src/utils/notifications';
 import { setParsedSession } from '../../src/utils/parsedSessionStore';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { GestureDetector, type GestureType } from 'react-native-gesture-handler';
@@ -19,7 +20,7 @@ import * as Haptics from 'expo-haptics';
 import { COLORS, SPACING, FONTS, RADIUS } from '../../src/constants/theme';
 import { DragSection } from '../../src/components/DragSection';
 import { getProfile, saveProfile } from '../../src/utils/storage';
-import { substitutionApi, programApi, readinessApi, painReportApi, logApi, streakApi, badgesApi, prApi, exerciseApi, warmupApi, analyticsApi, progressionApi, LoadSuggestion } from '../../src/utils/api';
+import { substitutionApi, programApi, readinessApi, painReportApi, logApi, streakApi, badgesApi, prApi, exerciseApi, warmupApi, analyticsApi, progressionApi, calendarApi, LoadSuggestion } from '../../src/utils/api';
 import { getProgramSession, getTodayDayName, getTodaySession } from '../../src/data/programData';
 import { getLocalDateString } from '../../src/utils/dateHelpers';
 import { sessionDisplay, sessionDisplayLabel, planHasIntensitySplit } from '../../src/utils/sessionNames';
@@ -3158,6 +3159,51 @@ export default function TodayScreen() {
   // Extra workouts (week-0 quick-logger entries) logged for today — one small
   // line under the coach note in program mode; purely additive.
   const [extraToday, setExtraToday] = useState<any[]>([]);
+  // Rest-day screen: show the other-day session only on explicit request,
+  // and remember today's rest-day reminder time (label like "3:00 PM").
+  const [showRestPreview, setShowRestPreview] = useState(false);
+  // Imported-plan honesty (Eric, Dec 25): when the today-session fetch fails
+  // for a user whose active plan is imported, show a retry card instead of
+  // silently substituting the built-in template (which also drags in the
+  // auto warm-up drills the real plan never had).
+  const [planLoadFailed, setPlanLoadFailed] = useState(false);
+  // Server said the current week isn't in the plan (week-by-week import that
+  // hasn't been topped up yet). Holds the server's message for an honest card.
+  const [planWeekGap, setPlanWeekGap] = useState<string | null>(null);
+  const [restReminderLabel, setRestReminderLabel] = useState<string | null>(null);
+  const [standingRestLabel, setStandingRestLabel] = useState<string | null>(null);
+  // Inline time picker for the rest-day reminders: which reminder it is
+  // setting, and the hour/minute being composed.
+  const [restPickerFor, setRestPickerFor] = useState<null | 'once' | 'standing'>(null);
+  const [restPickHour, setRestPickHour] = useState(15);   // 24h
+  const [restPickMinute, setRestPickMinute] = useState(0);
+  const restResyncRequest = useRef<{ hour: number; minute: number; label: string } | null>(null);
+  useEffect(() => {
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem('today_rest_reminder');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.date === getLocalDateString() && parsed?.label) {
+            setRestReminderLabel(parsed.label);
+          } else {
+            await AsyncStorage.removeItem('today_rest_reminder');
+          }
+        }
+      } catch {}
+      try {
+        const rawStanding = await AsyncStorage.getItem('rest_reminder_standing');
+        if (rawStanding) {
+          const parsed = JSON.parse(rawStanding);
+          if (parsed?.label) setStandingRestLabel(parsed.label);
+          // Re-derive the rest weekdays once a day so plan changes carry over.
+          if (parsed?.label && parsed?.lastSync !== getLocalDateString()) {
+            restResyncRequest.current = { hour: parsed.hour, minute: parsed.minute, label: parsed.label };
+          }
+        }
+      } catch {}
+    })();
+  }, []);
   useFocusEffect(useCallback(() => {
     let alive = true;
     (async () => {
@@ -3165,7 +3211,20 @@ export default function TodayScreen() {
         const todayStr = getLocalDateString();
         const resp: any = await logApi.listWithLimit({ startDate: todayStr, endDate: todayStr });
         const all: any[] = Array.isArray(resp) ? resp : (resp?.logs || []);
-        if (alive) setExtraToday(all.filter((l: any) => (l.week ?? 1) === 0));
+        const extras = all.filter((l: any) => (l.week ?? 1) === 0);
+        if (alive) setExtraToday(extras);
+        // Pick up a standing-reminder change made in Settings while this tab
+        // was out of focus.
+        try {
+          const rawStanding = await AsyncStorage.getItem('rest_reminder_standing');
+          const parsedStanding = rawStanding ? JSON.parse(rawStanding) : null;
+          if (alive) setStandingRestLabel(parsedStanding?.label || null);
+        } catch {}
+        // Eric, Dec 24: once something is logged on a rest day the reminder's
+        // job is done — drop today's one-time reminder and today's firing of
+        // the standing one. (Runs after render, so the suppressor below is
+        // initialized by the time this executes.)
+        if (alive && extras.length > 0) await suppressRestRemindersForToday();
       } catch { if (alive) setExtraToday([]); }
     })();
     return () => { alive = false; };
@@ -3357,6 +3416,8 @@ export default function TodayScreen() {
   const LOGGED_SETS_KEY     = 'today_logged_sets';
   const ADDED_SETS_KEY      = 'today_added_sets';
   const REMOVED_SETS_KEY    = 'today_removed_sets'; // prescribed sets removed today (Eric, Dec 24)
+  const REST_REMINDER_KEY   = 'today_rest_reminder'; // one-time rest-day reminder {id, date, label}
+  const STANDING_REST_KEY   = 'rest_reminder_standing'; // every-rest-day reminder {hour, minute, label, ids, lastSync}
   const FINISHED_DATE_KEY   = 'today_finished_date';           // program-mode finish
   const TRACKER_FINISHED_DATE_KEY = 'tracker_finished_date';    // tracker-mode finish
   const FIELD_OVERRIDES_KEY = 'today_field_overrides'; // P2b: "just today" field choices
@@ -4061,7 +4122,10 @@ export default function TodayScreen() {
           // NOTE: ADDED_EXERCISES_KEY is intentionally NOT wiped here — it carries
           // its own date and must survive a cold start even when the user added an
           // exercise but logged no sets (so LOGGED_SETS_KEY never got written).
-          await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, REMOVED_SETS_KEY, FINISHED_DATE_KEY, TRACKER_FINISHED_DATE_KEY, FIELD_OVERRIDES_KEY]);
+          // NOTE: REMOVED_SETS_KEY likewise — its payload carries its own date and
+          // applyRemovedSets clears it when stale. Wiping it here erased a set
+          // removal on every cold start with nothing logged yet (Eric, Dec 24).
+          await AsyncStorage.multiRemove([SET_VALUES_KEY, LOGGED_SETS_KEY, ADDED_SETS_KEY, FINISHED_DATE_KEY, TRACKER_FINISHED_DATE_KEY, FIELD_OVERRIDES_KEY]);
           setSetValues({});
         } else {
           // Same-day data — restore both setValues and loggedSets.
@@ -4545,12 +4609,17 @@ export default function TodayScreen() {
       // Load exercises from API — override hardcoded EXERCISES with plan-generated ones
       let sessionHasOwnWarmup = false;  // uploaded plan carries its own warm-up exercises
       let sessionIsImported   = false;  // today's session comes from an imported plan
+      let planFailedImported  = false;  // fetch failed AND the active plan is imported
+      setPlanLoadFailed(false);         // each rebuild attempt starts clean
       try {
         const session = await programApi.getTodaySession();
         setApiSession(session);
         sessionHasOwnWarmup = Array.isArray(session?.session?.exercises)
           && (session!.session!.exercises as any[]).some((e: any) => e?.category === 'warmup');
         sessionIsImported = (session as any)?.isImported === true;
+        // Remember what kind of plan is active, so a FAILED fetch later can
+        // tell an imported-plan user the truth instead of showing the template.
+        AsyncStorage.setItem('active_plan_imported', sessionIsImported ? 'true' : 'false').catch(() => {});
         // Adopt the server's week. The local profile only ever learns currentWeek
         // at onboarding (week 1), so without this every set logs as week 1 forever.
         try {
@@ -4740,6 +4809,35 @@ export default function TodayScreen() {
       } catch (err) {
         console.warn('[Today] API session fetch failed:', err);
         setSessionIsFromApi(false);  // offline template is on screen — say so
+        // Week-gap honesty (Eric, Dec 29): the server now 404s with a clear
+        // message when today falls past the plan's last uploaded week, instead
+        // of quietly serving Week 1. Show that message, whatever plan kind.
+        let weekGap: string | null = null;
+        try {
+          const msg = String((err as Error)?.message || '');
+          if (msg.includes("isn't in your plan yet")) {
+            const m = msg.match(/\{.*\}/s);
+            weekGap = (m ? JSON.parse(m[0])?.detail : null) || "This week isn't in your plan yet.";
+          }
+        } catch { /* fall through to generic handling */ }
+        if (weekGap) {
+          setPlanWeekGap(weekGap);
+          planFailedImported = true;    // suppress template + warm-up injection
+          setPlanLoadFailed(true);
+          setExercises([]);
+          setApiSession(null);
+        }
+        // Imported-plan honesty: a user whose active plan is imported gets a
+        // retry card, never the built-in template masquerading as their plan.
+        try {
+          const wasImported = await AsyncStorage.getItem('active_plan_imported');
+          if (!weekGap && wasImported === 'true') {
+            planFailedImported = true;
+            setPlanLoadFailed(true);
+            setExercises([]);   // drop the template that pre-filled the screen
+            setApiSession(null);
+          }
+        } catch { /* flag unreadable → keep legacy template behavior */ }
       }
 
       // ── Path-independent restore of added exercises ──────────────────────────
@@ -4841,6 +4939,7 @@ export default function TodayScreen() {
         //  (c) warm-ups removed by "Replace session" (on today's skip list)
         //      stay removed instead of resurrecting on the next focus.
         try {
+          if (planFailedImported) return;  // retry card is on screen — inject nothing
           if (sessionHasOwnWarmup) return;
           if (sessionIsImported) {
             const optIn = await AsyncStorage.getItem('auto_warmup_imported');
@@ -4866,7 +4965,10 @@ export default function TodayScreen() {
           setWarmupFocus(wu.sessionFocus || 'upper');
           setWarmupDuration(wu.duration || '');
           // P1: route warm-up drills into unified exercises array as category='warmup'
-          const warmupExs = convertWarmupDrillsToExercises(parsed);
+          // Removed-sets filter applies here too: this merge REPLACES the warmup
+          // exercises wholesale on every load, which silently resurrected a
+          // removed warm-up set (Eric, Dec 24).
+          const warmupExs = await applyRemovedSets(convertWarmupDrillsToExercises(parsed));
           if (warmupExs.length > 0) {
             setExercises(prev => {
               const withoutWarmupApi = prev.filter(e => !e.id.startsWith('warmup-api-'));
@@ -4886,8 +4988,8 @@ export default function TodayScreen() {
           setWarmupTitle('Warm-Up Drills');
           setWarmupFocus('upper');
           setWarmupDuration('');
-          // P1: also route fallback drills into exercises
-          const fallbackExs = convertWarmupDrillsToExercises(fallback);
+          // P1: also route fallback drills into exercises (removed-sets filtered)
+          const fallbackExs = await applyRemovedSets(convertWarmupDrillsToExercises(fallback));
           if (fallbackExs.length > 0) {
             setExercises(prev => {
               const withoutWarmupApi = prev.filter(e => !e.id.startsWith('warmup-api-'));
@@ -4985,7 +5087,7 @@ export default function TodayScreen() {
   // ── Warm-up reload handler (lifted from WarmupDrillsCard inline prop) ────────
   const handleWarmupReload = useCallback(() => {
     setWarmupIsFromApi(false);
-    warmupApi.getToday().then(wu => {
+    warmupApi.getToday().then(async wu => {
       const parsed = parseWarmupDrillsFromSteps(wu.steps || []);
       const generic = parsed.length === 0 || parsed.every(d => isGenericWarmupName(d.name));
       setWarmupDrills(parsed);
@@ -4994,8 +5096,9 @@ export default function TodayScreen() {
       setWarmupTitle(wu.title || 'Warm-Up Drills');
       setWarmupFocus(wu.sessionFocus || 'upper');
       setWarmupDuration(wu.duration || '');
-      // P1: also refresh exercises
-      const warmupExs = convertWarmupDrillsToExercises(parsed);
+      // P1: also refresh exercises (removed-sets filtered — this merge replaces
+      // the warmup exercises wholesale and would resurrect removed sets)
+      const warmupExs = await applyRemovedSets(convertWarmupDrillsToExercises(parsed));
       if (warmupExs.length > 0) {
         setExercises(prev => {
           const withoutWarmupApi = prev.filter(e => !e.id.startsWith('warmup-api-'));
@@ -5003,7 +5106,7 @@ export default function TodayScreen() {
         });
       }
     }).catch(() => { /* stay on fallback */ });
-  }, []);
+  }, [applyRemovedSets]);
 
   // ── Readiness submit handler ─────────────────────────────────────────────────
   const handleReadinessSubmit = async (data: { sleepQuality: number; soreness: number; moodEnergy: number }) => {
@@ -5242,6 +5345,191 @@ export default function TodayScreen() {
     : (todaySession?.coachingNotes
        || "Drive through today's session with full intent. Build deliberately to your peak and leave no doubt in those supplemental sets.");
 
+  // ── Rest-day preview detection (Eric, Dec 24) ─────────────────────────────
+  // Imported plans label each session with its real weekday in the objective
+  // ("Friday Deep Knee Flex RPulls"). The server has no session for a rest
+  // day and falls back to the nearest one, so Thursday silently showed
+  // Friday's workout as if it were today's. When the session's own weekday
+  // label disagrees with today, say so instead of pretending.
+  const sessionDayLabel = (() => {
+    if ((apiSession as any)?.isImported !== true) return null;
+    // Only a LEADING weekday counts as a day label — a weekday mentioned
+    // mid-sentence in coaching prose must not trigger the banner.
+    const txt = String(planSess?.objective || '').trim().toLowerCase();
+    for (const w of ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']) {
+      if (txt.startsWith(w)) return w;
+    }
+    return null;
+  })();
+  const isOtherDayPreview = !!sessionDayLabel && sessionDayLabel !== todayName.toLowerCase();
+  // Rest-day screen (Eric, Dec 24): on a plan rest day Today shows a rest
+  // card — recovery copy, quick ways to log cardio / light work / stretching
+  // (the existing extra-workout logger), an optional phone reminder — instead
+  // of presenting another day's session as today's. The real session stays
+  // one tap away as an explicit preview.
+  const restDayActive = isOtherDayPreview && !showRestPreview;
+
+  const scheduleRestReminder = async (hour: number, minute: number, label: string) => {
+    try {
+      const ok = await requestNotificationPermissions();
+      if (!ok) {
+        Alert.alert('Notifications are off', 'Enable notifications for The Program in your phone settings to get rest-day reminders.');
+        return;
+      }
+      const when = new Date();
+      when.setHours(hour, minute, 0, 0);
+      if (when.getTime() <= Date.now()) {
+        Alert.alert('That time has passed', 'Pick a later time today.');
+        return;
+      }
+      // One rest-day reminder at a time — replace any earlier one.
+      const prev = await AsyncStorage.getItem(REST_REMINDER_KEY);
+      if (prev) {
+        try { await Notifications.cancelScheduledNotificationAsync(JSON.parse(prev).id); } catch {}
+      }
+      const id = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: 'Rest-day activity',
+          body: 'Time for your cardio, light work or stretching — log it in The Program.',
+          sound: true,
+        },
+        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: when } as any,
+      });
+      await AsyncStorage.setItem(REST_REMINDER_KEY, JSON.stringify({ id, date: getLocalDateString(), label }));
+      setRestReminderLabel(label);
+    } catch (err) {
+      console.warn('[Today] Rest reminder failed:', err);
+    }
+  };
+
+  const cancelRestReminder = async () => {
+    try {
+      const prev = await AsyncStorage.getItem(REST_REMINDER_KEY);
+      if (prev) {
+        try { await Notifications.cancelScheduledNotificationAsync(JSON.parse(prev).id); } catch {}
+        await AsyncStorage.removeItem(REST_REMINDER_KEY);
+      }
+      setRestReminderLabel(null);
+    } catch {}
+  };
+
+  // ── Standing rest-day reminder (Eric, Dec 24) ─────────────────────────────
+  // "Every rest day at <time>": weekly local notifications on the plan's rest
+  // weekdays, so an active rest day (walk, light cardio, stretching) gets its
+  // nudge even if the app stays closed. Rest weekdays come from the week's
+  // calendar events (a weekday with no plan session); the set is re-derived
+  // once a day on Today load so plan changes are picked up.
+  // skipJsDay (JS getDay(), 0=Sun…6=Sat): leave that weekday out of this
+  // scheduling round — used to silence today's firing once something is
+  // already logged; the daily resync restores the full set tomorrow.
+  // Core logic lives in utils/notifications so Settings can drive it too.
+  const scheduleStandingRestReminders = async (hour: number, minute: number, label: string, silent = false, skipJsDay: number | null = null) => {
+    const res = await scheduleStandingRestRemindersUtil(hour, minute, label, skipJsDay);
+    if (res.status === 'ok') {
+      setStandingRestLabel(label);
+      if (!silent) Alert.alert('Standing reminder set', `Every rest day (${res.restCount} day${res.restCount === 1 ? '' : 's'} this week) at ${label}.`);
+    } else if (!silent) {
+      if (res.status === 'no-permission') Alert.alert('Notifications are off', 'Enable notifications for The Program in your phone settings to get rest-day reminders.');
+      else if (res.status === 'no-plan') Alert.alert('No plan sessions found this week', 'A standing rest-day reminder needs a plan to know which days are rest days.');
+      else Alert.alert('Could not read your schedule', 'Try again in a moment.');
+    }
+  };
+
+  // Once the athlete has logged something today, today's reminders are moot:
+  // cancel the one-time one, and re-schedule the standing set without today's
+  // weekday (restored by tomorrow's daily resync). Idempotent per day.
+  const suppressRestRemindersForToday = async () => {
+    const todayStr = getLocalDateString();
+    try {
+      const rawOnce = await AsyncStorage.getItem(REST_REMINDER_KEY);
+      if (rawOnce) {
+        const parsed = JSON.parse(rawOnce);
+        if (parsed?.date === todayStr) {
+          try { await Notifications.cancelScheduledNotificationAsync(parsed.id); } catch {}
+          await AsyncStorage.removeItem(REST_REMINDER_KEY);
+          setRestReminderLabel(null);
+        }
+      }
+    } catch {}
+    try {
+      const rawStanding = await AsyncStorage.getItem(STANDING_REST_KEY);
+      if (rawStanding) {
+        const parsed = JSON.parse(rawStanding);
+        if (parsed?.label && parsed?.skippedFor !== todayStr) {
+          await scheduleStandingRestReminders(parsed.hour, parsed.minute, parsed.label, true, new Date().getDay());
+        }
+      }
+    } catch {}
+  };
+
+  const cancelStandingRestReminders = async (clearLabel = true) => {
+    await cancelStandingRestRemindersUtil();
+    if (clearLabel) setStandingRestLabel(null);
+  };
+
+  // Once a day, quietly re-derive the standing reminder's rest weekdays
+  // (request is parked by the storage-load effect, which runs before these
+  // helpers exist).
+  useEffect(() => {
+    if (restResyncRequest.current) {
+      const { hour, minute, label } = restResyncRequest.current;
+      restResyncRequest.current = null;
+      scheduleStandingRestReminders(hour, minute, label, true);
+    }
+  });
+
+  const fmtReminderTime = (h: number, m: number) =>
+    `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+
+  // Inline hour/minute picker for the rest-day reminders. JS-only on purpose:
+  // the installed native build has no date-picker module, and this must ship
+  // over the air.
+  const renderRestTimePicker = (onSet: (h: number, m: number, label: string) => void) => (
+    <View style={{ marginTop: 8, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#5B9CF555', backgroundColor: '#5B9CF508' }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+        {Array.from({ length: 17 }, (_, i) => i + 5).map(h => (
+          <TouchableOpacity
+            key={h}
+            onPress={() => setRestPickHour(h)}
+            style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: restPickHour === h ? '#5B9CF5' : COLORS.border, backgroundColor: restPickHour === h ? '#5B9CF522' : 'transparent' }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '700', color: restPickHour === h ? '#5B9CF5' : COLORS.text.muted }}>
+              {((h + 11) % 12) + 1} {h < 12 ? 'AM' : 'PM'}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+      <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+        {[0, 15, 30, 45].map(m => (
+          <TouchableOpacity
+            key={m}
+            onPress={() => setRestPickMinute(m)}
+            style={{ flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: restPickMinute === m ? '#5B9CF5' : COLORS.border, backgroundColor: restPickMinute === m ? '#5B9CF522' : 'transparent' }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '700', color: restPickMinute === m ? '#5B9CF5' : COLORS.text.muted }}>:{String(m).padStart(2, '0')}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+        <TouchableOpacity
+          onPress={() => setRestPickerFor(null)}
+          style={{ flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.text.muted }}>Cancel</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => {
+            setRestPickerFor(null);
+            onSet(restPickHour, restPickMinute, fmtReminderTime(restPickHour, restPickMinute));
+          }}
+          style={{ flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 8, backgroundColor: '#5B9CF5' }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: '800', color: COLORS.primary }}>Set {fmtReminderTime(restPickHour, restPickMinute)}</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+
   // ── Handlers ─────────────────────────────────────────────────────────────────
   // Audit Bug #8 fix: exerciseName and set were typed as optional, but the
   // optimistic UI update on line below this happens BEFORE the if-guard that
@@ -5274,12 +5562,25 @@ export default function TodayScreen() {
     const exFieldsForLog = exForSet?.fields ?? [{ type: 'weight' }, { type: 'reps' }];
     const hasRpe = exFieldsForLog.some(f => f.type === 'rpe');
 
-    // Start count-DOWN timer from rest duration
-    setTimerSeconds(restDuration);
-    setTimerTarget(restDuration);
-    setTimerExerciseName(logName);
-    setTimerExerciseId(exForSet?.id ?? '');
-    setTimerRunning(true);
+    // Start count-DOWN timer from rest duration — unless this was the LAST
+    // unlogged set of the whole session (Eric, Dec 29): nothing follows, so
+    // there is no rest to time. Counts sets globally, so out-of-order logging
+    // and removed/skipped exercises (already absent from `exercises`) are
+    // handled. A rest countdown still running from the previous set stops;
+    // hand-started timer modes (stopwatch, EMOM, ...) are left alone.
+    const loggedAfterThis = new Set([...loggedSets, setId]);
+    const sessionHasSetsLeft = exercises.some(ex => ex.sets.some(st => !loggedAfterThis.has(st.id)));
+    if (sessionHasSetsLeft) {
+      setTimerSeconds(restDuration);
+      setTimerTarget(restDuration);
+      setTimerExerciseName(logName);
+      setTimerExerciseId(exForSet?.id ?? '');
+      setTimerRunning(true);
+    } else if (timerMode === 'rest' && !timerIsCountUp) {
+      setTimerRunning(false);
+      setTimerSeconds(0);
+      setTimerTarget(0);
+    }
 
     // ── Auto-advance: collapse current exercise + expand next when all sets done ──
     const currentEx = exForSet;
@@ -6526,13 +6827,24 @@ export default function TodayScreen() {
     // reset to 'rest' deliberately: a leftover stopwatch/EMOM mode must not
     // hijack the between-sets countdown.
     const trackerRestDuration = exerciseRestDurations[exForSet.id] ?? sessionRestDefault ?? REST_CONFIG[exForSet.category]?.default ?? 120;
-    setTimerMode('rest');
-    setTimerIsCountUp(false);
-    setTimerSeconds(trackerRestDuration);
-    setTimerTarget(trackerRestDuration);
-    setTimerExerciseName(exForSet.name);
-    setTimerExerciseId(exForSet.id);
-    setTimerRunning(true);
+    // Same last-set rule as program mode (Eric, Dec 29): after the session's
+    // final set there is no rest to time — skip the start and stop a running
+    // rest countdown; hand-started timer modes are left alone.
+    const trackerLoggedAfterThis = new Set([...loggedSets, setId]);
+    const trackerHasSetsLeft = trackerExercises.some(e2 => e2.sets.some(st => !trackerLoggedAfterThis.has(st.id)));
+    if (trackerHasSetsLeft) {
+      setTimerMode('rest');
+      setTimerIsCountUp(false);
+      setTimerSeconds(trackerRestDuration);
+      setTimerTarget(trackerRestDuration);
+      setTimerExerciseName(exForSet.name);
+      setTimerExerciseId(exForSet.id);
+      setTimerRunning(true);
+    } else if (timerMode === 'rest' && !timerIsCountUp) {
+      setTimerRunning(false);
+      setTimerSeconds(0);
+      setTimerTarget(0);
+    }
 
     const exFields   = exForSet.fields ?? [{ type: 'weight' as FieldType }, { type: 'reps' as FieldType }];
     const hasWeight  = exFields.some(f => f.type === 'weight');
@@ -7401,6 +7713,133 @@ export default function TodayScreen() {
         }
       >
 
+        {planLoadFailed && (
+          <View style={{ marginHorizontal: SPACING.lg, marginTop: SPACING.xl, padding: SPACING.lg, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#141418', alignItems: 'center' }}>
+            <MaterialCommunityIcons name={planWeekGap ? 'calendar-clock' : 'cloud-off-outline'} size={28} color={COLORS.text.muted} />
+            <Text style={[s.sessionTitle, { marginTop: 10, fontSize: 17 }]}>
+              {planWeekGap ? "This week isn't in your plan yet" : "Couldn't load today's session"}
+            </Text>
+            <Text style={{ fontSize: 13, color: COLORS.text.muted, marginTop: 6, lineHeight: 19, textAlign: 'center' }}>
+              {planWeekGap || "Your plan is safe — the app just couldn't reach it. Pull down to retry."}
+            </Text>
+            {!!planWeekGap && (
+              <TouchableOpacity
+                onPress={() => router.push('/import-document')}
+                activeOpacity={0.8}
+                style={{ marginTop: 12, paddingVertical: 8, paddingHorizontal: 18, borderRadius: 20, borderWidth: 1, borderColor: COLORS.accent }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '700', color: COLORS.accent }}>Import this week</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+        {!planLoadFailed && restDayActive && (
+          <View style={{ marginHorizontal: SPACING.lg, marginTop: SPACING.md }}>
+            {/* ── REST DAY CARD ── */}
+            <Text style={s.contextLine}>{blockLabel}  ·  WEEK {week}</Text>
+            <Text style={[s.sessionTitle, { marginTop: 4 }]}>Rest Day</Text>
+            <Text style={{ fontSize: 13, color: COLORS.text.muted, marginTop: 6, lineHeight: 19 }}>
+              No session scheduled for {todayName}. Recovery is part of the program — easy movement is optional, not owed.
+            </Text>
+
+            {extraToday.length > 0 && (
+              <TouchableOpacity
+                testID="rest-day-extra-line"
+                onPress={() => {
+                  const ids = extraToday.map((l: any) => l.id || l._id).filter(Boolean);
+                  router.push({ pathname: '/tracker-review', params: { editingLogIds: JSON.stringify(ids) } } as any);
+                }}
+                style={{ marginTop: SPACING.md, padding: 10, borderRadius: 8, backgroundColor: COLORS.accent + '14', borderWidth: 1, borderColor: COLORS.accent + '55', flexDirection: 'row', alignItems: 'center', gap: 8 }}
+              >
+                <MaterialCommunityIcons name="check-circle-outline" size={15} color={COLORS.accent} />
+                <Text style={{ flex: 1, fontSize: 12, color: COLORS.accent }}>
+                  {(extraWorkoutName(extraToday) || 'Extra workout')} logged today · {new Set(extraToday.map((l: any) => l.exercise)).size} exercise(s)
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {/* Log a rest-day activity — routes into the extra-workout logger */}
+            <Text style={{ fontSize: 11, fontWeight: '800', letterSpacing: 1.1, color: COLORS.text.muted, marginTop: SPACING.lg }}>LOG SOMETHING LIGHT</Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+              {([
+                { label: 'Cardio',        icon: 'run' },
+                { label: 'Light workout', icon: 'dumbbell' },
+                { label: 'Stretching',    icon: 'meditation' },
+              ] as const).map(opt => (
+                <TouchableOpacity
+                  key={opt.label}
+                  onPress={() => router.push({ pathname: '/tracker-session', params: { date: getLocalDateString(), title: opt.label } } as any)}
+                  style={{ flex: 1, alignItems: 'center', paddingVertical: 12, borderRadius: 10, borderWidth: 1, borderColor: COLORS.accent + '66', backgroundColor: COLORS.accent + '10' }}
+                >
+                  <MaterialCommunityIcons name={opt.icon as any} size={18} color={COLORS.accent} />
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.accent, marginTop: 4, textAlign: 'center' }}>{opt.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* One-time rest-day reminder (today) */}
+            <Text style={{ fontSize: 11, fontWeight: '800', letterSpacing: 1.1, color: COLORS.text.muted, marginTop: SPACING.lg }}>REMIND ME TODAY</Text>
+            {extraToday.length > 0 ? (
+              <View style={{ marginTop: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <MaterialCommunityIcons name="check" size={15} color={COLORS.text.muted} />
+                <Text style={{ flex: 1, fontSize: 12, color: COLORS.text.muted }}>Something's already logged today — no reminder needed.</Text>
+              </View>
+            ) : restReminderLabel ? (
+              <TouchableOpacity
+                onPress={cancelRestReminder}
+                style={{ marginTop: 8, padding: 10, borderRadius: 8, backgroundColor: '#1A2430', borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', alignItems: 'center', gap: 8 }}
+              >
+                <MaterialCommunityIcons name="bell-check-outline" size={15} color="#5B9CF5" />
+                <Text style={{ flex: 1, fontSize: 12, color: '#5B9CF5' }}>Reminder set for {restReminderLabel} — tap to cancel.</Text>
+              </TouchableOpacity>
+            ) : restPickerFor === 'once' ? (
+              renderRestTimePicker((h, m, label) => scheduleRestReminder(h, m, label))
+            ) : (
+              <TouchableOpacity
+                onPress={() => setRestPickerFor('once')}
+                style={{ marginTop: 8, alignItems: 'center', paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: '#5B9CF555', backgroundColor: '#5B9CF510', flexDirection: 'row', justifyContent: 'center', gap: 6 }}
+              >
+                <MaterialCommunityIcons name="bell-outline" size={15} color="#5B9CF5" />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#5B9CF5' }}>Pick a time</Text>
+              </TouchableOpacity>
+            )}
+
+            {/* Standing reminder: every rest day */}
+            <Text style={{ fontSize: 11, fontWeight: '800', letterSpacing: 1.1, color: COLORS.text.muted, marginTop: SPACING.lg }}>EVERY REST DAY</Text>
+            {standingRestLabel ? (
+              <TouchableOpacity
+                onPress={() => cancelStandingRestReminders()}
+                style={{ marginTop: 8, padding: 10, borderRadius: 8, backgroundColor: '#1A2430', borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', alignItems: 'center', gap: 8 }}
+              >
+                <MaterialCommunityIcons name="bell-ring-outline" size={15} color="#5B9CF5" />
+                <Text style={{ flex: 1, fontSize: 12, color: '#5B9CF5' }}>Every rest day at {standingRestLabel} — tap to turn off.</Text>
+              </TouchableOpacity>
+            ) : restPickerFor === 'standing' ? (
+              renderRestTimePicker((h, m, label) => scheduleStandingRestReminders(h, m, label))
+            ) : (
+              <TouchableOpacity
+                onPress={() => setRestPickerFor('standing')}
+                style={{ marginTop: 8, alignItems: 'center', paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', justifyContent: 'center', gap: 6 }}
+              >
+                <MaterialCommunityIcons name="repeat" size={15} color="#5B9CF5" />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#5B9CF5' }}>Remind me every rest day</Text>
+              </TouchableOpacity>
+            )}
+
+            {/* Peek at the next session without pretending it is today's */}
+            <TouchableOpacity
+              onPress={() => setShowRestPreview(true)}
+              style={{ marginTop: SPACING.lg, alignItems: 'center', paddingVertical: 12, borderRadius: 10, borderWidth: 1, borderColor: COLORS.text.muted + '55' }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.text.muted }}>
+                View {sessionDayLabel ? sessionDayLabel.charAt(0).toUpperCase() + sessionDayLabel.slice(1) + "'s" : 'the next'} session
+              </Text>
+            </TouchableOpacity>
+            <View style={{ height: SPACING.xl }} />
+          </View>
+        )}
+
+        {!planLoadFailed && !restDayActive && (<>
         {/* ── SESSION HEADER ── */}
         <View style={s.sessionHeader}>
           <Text style={s.contextLine}>
@@ -7423,6 +7862,18 @@ export default function TodayScreen() {
             style={{ marginTop: 8 }}
           />
         </View>
+
+        {isOtherDayPreview && (
+          <TouchableOpacity
+            onPress={() => setShowRestPreview(false)}
+            style={{ marginHorizontal: SPACING.lg, marginBottom: SPACING.sm, padding: 10, borderRadius: 8, backgroundColor: '#1A2430', borderWidth: 1, borderColor: '#5B9CF555', flexDirection: 'row', alignItems: 'center', gap: 8 }}
+          >
+            <MaterialCommunityIcons name="sleep" size={15} color="#5B9CF5" />
+            <Text style={{ flex: 1, fontSize: 12, color: '#5B9CF5' }}>
+              {todayName} is a rest day on your plan — this is {sessionDayLabel!.charAt(0).toUpperCase() + sessionDayLabel!.slice(1)}'s session, shown as a preview. Logging it today is up to you. Tap to go back to your rest day.
+            </Text>
+          </TouchableOpacity>
+        )}
 
         {sessionIsFromApi === false && (
           <View style={{ marginHorizontal: SPACING.lg, marginBottom: SPACING.sm, padding: 10, borderRadius: 8, backgroundColor: '#2A2208', borderWidth: 1, borderColor: '#C9A84C55', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -7910,12 +8361,15 @@ export default function TodayScreen() {
         />
 
         <View style={{ height: SPACING.xl }} />
+        </>)}
       </ScrollView>
 
       {/* ── STICKY REST TIMER (between scroll and bottom bar) ── */}
       {renderRestTimerBar()}
 
-      {/* ── FIXED BOTTOM BAR ── */}
+      {/* ── FIXED BOTTOM BAR ── (hidden on the rest-day screen: there is no
+          session to finish, and "0/42 sets" belongs to another day's preview) */}
+      {!planLoadFailed && !restDayActive && (
       <View style={s.bottomBar}>
         <View style={s.bottomLeft}>
           <Text style={s.setsCount}>{loggedCount}/{totalSets}</Text>
@@ -7939,6 +8393,7 @@ export default function TodayScreen() {
           />
         </TouchableOpacity>
       </View>
+      )}
 
       {/* ── ADJUST / ADD EXERCISE MODAL (ExercisePicker) ── */}
       <ExercisePicker

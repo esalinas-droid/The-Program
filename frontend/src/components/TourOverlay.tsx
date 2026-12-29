@@ -41,7 +41,7 @@ export type TourTarget =
   | 'sessionCard'
   | 'coachCard'
   | 'settingsGear'
-  | 'tabSchedule'   // tab index 2
+  | 'tabCoach'      // tab index 2 (Home, Today, Coach, Track, Tools)
   | 'tabTrack'      // tab index 3
   | 'tabTools';     // tab index 4
 
@@ -83,9 +83,9 @@ const PROGRAM_STEPS: TourStep[] = [
     body: "Block, week, and what to focus on. The coach proactively flags things — missed sessions, pain reports, PR streaks — so you don't have to remember to ask.",
   },
   {
-    id: 'schedule', target: 'tabSchedule',
+    id: 'schedule', target: 'tabTools',
     title: 'Your week at a glance',
-    body: "Tap Schedule to see all sessions in this block. Today's card auto-expands. Tap any exercise's ⋮ to swap, skip, or get coach context.",
+    body: "Open Tools, then Schedule to see all sessions in this block. Today's card auto-expands. Tap any exercise's ⋮ to swap, skip, or get coach context.",
   },
   {
     id: 'track', target: 'tabTrack',
@@ -93,9 +93,9 @@ const PROGRAM_STEPS: TourStep[] = [
     body: 'Track shows your PRs across every lift. The board updates automatically when you hit a new max.',
   },
   {
-    id: 'coach_tab', target: 'tabTools',
+    id: 'coach_tab', target: 'tabCoach',
     title: 'Talk to your Pocket Coach',
-    body: "Tools holds your Coach. The coach knows your program, injuries, recent sessions, and PRs. Ask anything — or tap any 'Ask Coach' button across the app for contextual help.",
+    body: "Tap Coach. The coach knows your program, injuries, recent sessions, and PRs. Ask anything — or tap any 'Ask Coach' button across the app for contextual help.",
   },
   {
     id: 'settings', target: 'settingsGear',
@@ -123,9 +123,9 @@ const FREE_STEPS: TourStep[] = [
     body: 'Track shows your PRs across every lift. The board updates when you log a new max.',
   },
   {
-    id: 'coach_tab', target: 'tabTools',
+    id: 'coach_tab', target: 'tabCoach',
     title: 'Your Pocket Coach',
-    body: "The coach knows your training history — every logged session, every PR. Ask about programming, technique, injuries, anything.",
+    body: "Tap Coach. The coach knows your training history — every logged session, every PR. Ask about programming, technique, injuries, anything.",
   },
   {
     id: 'settings', target: 'settingsGear',
@@ -201,11 +201,11 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
     }
 
     // Tab-based targets — compute from screen geometry
-    if (step.target === 'tabSchedule' || step.target === 'tabTrack' || step.target === 'tabTools') {
+    if (step.target === 'tabCoach' || step.target === 'tabTrack' || step.target === 'tabTools') {
       const TAB_INDICES: Record<string, number> = {
-        tabSchedule: 2,
-        tabTrack:    3,
-        tabTools:    4,
+        tabCoach: 2,
+        tabTrack: 3,
+        tabTools: 4,
       };
       const tabIdx  = TAB_INDICES[step.target];
       const tabW    = SW / 5;
@@ -281,6 +281,10 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
     }
   }, [stepIdx, TOTAL, onComplete]);
 
+  const handleBack = useCallback(() => {
+    setStepIdx(i => Math.max(0, i - 1));
+  }, []);
+
   const handleSkip = useCallback(() => {
     onComplete();
   }, [onComplete]);
@@ -303,26 +307,9 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
     : null;
 
   // ── Tooltip horizontal position — centred on highlight, clamped ───────────
-  const tooltipLeft = HL
-    ? Math.max(
-        SPACING.lg,
-        Math.min(
-          SW - TOOLTIP_W - SPACING.lg,
-          HL.x + HL.w / 2 - TOOLTIP_W / 2,
-        ),
-      )
-    : SW / 2 - TOOLTIP_W / 2;
-
-  // Arrow horizontal offset (relative to tooltip card left edge)
-  const arrowRelX = HL
-    ? Math.max(
-        ARROW_SIZE + 8,
-        Math.min(
-          TOOLTIP_W - ARROW_SIZE * 3,
-          HL.x + HL.w / 2 - tooltipLeft - ARROW_SIZE,
-        ),
-      )
-    : TOOLTIP_W / 2 - ARROW_SIZE;
+  // Panel side: bottom by default; top when the highlighted element sits in
+  // the lower part of the screen (e.g. the tab-bar stops), so it stays clear.
+  const panelAtTop = !isWelcome && HL ? HL.y + HL.h / 2 > SH * 0.55 : false;
 
   const borderOpacity = pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1] });
 
@@ -334,11 +321,14 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
       statusBarTranslucent
       onRequestClose={handleSkip}
     >
-      {/* ── FULL-SCREEN TOUCH AREA (skip on outside tap) ─────────────────── */}
+      {/* ── FULL-SCREEN TOUCH AREA (tap anywhere → next step) ────────────── */}
+      {/* Eric, Dec 29: an outside tap used to END the tour — tapping the very
+          card being highlighted silently killed it. Now it advances. Ending
+          the tour is an explicit choice: the Skip button or Done. */}
       <TouchableOpacity
         style={StyleSheet.absoluteFill}
         activeOpacity={1}
-        onPress={handleSkip}
+        onPress={handleNext}
       >
         {/* ── DARK OVERLAY (4-rectangle cutout) ──────────────────────────── */}
         {!isWelcome && HL ? (
@@ -399,69 +389,48 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
         </View>
       )}
 
-      {/* ── TOOLTIP CARD (positioned near highlight) ─────────────────────── */}
-      {!isWelcome && tooltipPos !== null && (
+      {/* ── STEP PANEL (fixed, never mispositioned) ──────────────────────── */}
+      {/* Eric, Dec 29: the floating tooltip that followed the highlight never
+          showed on his iPhone, leaving the ring with no explanation and no
+          buttons. The step content now lives in a fixed panel pinned to the
+          bottom of the screen (top when the highlight is in the lower half),
+          so it cannot land off screen or behind anything. */}
+      {!isWelcome && (
         <Animated.View
           style={[
-            s.tooltip,
+            s.panel,
+            panelAtTop
+              ? { top: insets.top + 12 }
+              : { bottom: insets.bottom + 16 },
             {
-              left:    tooltipLeft,
-              top:     Math.max(
-                insets.top + 8,
-                Math.min(SH - insets.bottom - 200, tooltipPos.top),
-              ),
               opacity: fadeAnim,
               transform: [{
                 translateY: fadeAnim.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }),
               }],
             },
           ]}
-          pointerEvents="box-none"
         >
-          {/* Arrow pointing UP (tooltip is below highlight) */}
-          {tooltipPos.arrowDir === 'up' && (
-            <View style={[s.arrowUp, { left: arrowRelX }]} />
-          )}
-
-          {/* Card content */}
-          <TouchableOpacity activeOpacity={1} onPress={e => e.stopPropagation?.()}>
-            <View style={s.tooltipInner}>
-              <Text style={s.stepIndicator}>STEP {stepIdx} OF {TOTAL - 1}</Text>
-              <Text style={s.tooltipTitle}>{step.title}</Text>
-              <Text style={s.tooltipBody}>{step.body}</Text>
-              <View style={s.tooltipFooter}>
-                <TouchableOpacity onPress={handleSkip} activeOpacity={0.7} hitSlop={HITSLOP}>
-                  <Text style={s.skipBtnText}>Skip tour</Text>
-                </TouchableOpacity>
+          <View style={s.tooltipInner}>
+            <Text style={s.stepIndicator}>STEP {stepIdx} OF {TOTAL - 1}</Text>
+            <Text style={s.tooltipTitle}>{step.title}</Text>
+            <Text style={s.tooltipBody}>{step.body}</Text>
+            <View style={s.tooltipFooter}>
+              <TouchableOpacity onPress={handleSkip} activeOpacity={0.7} hitSlop={HITSLOP}>
+                <Text style={s.skipBtnText}>Skip tour</Text>
+              </TouchableOpacity>
+              <View style={s.navBtnRow}>
+                {stepIdx > 1 && (
+                  <TouchableOpacity style={s.backBtn} onPress={handleBack} activeOpacity={0.85} hitSlop={HITSLOP}>
+                    <Text style={s.backBtnText}>Back</Text>
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity style={s.ctaBtn} onPress={handleNext} activeOpacity={0.85} hitSlop={HITSLOP}>
-                  <Text style={s.ctaBtnText}>{isLast ? 'Done' : ctaLabel}</Text>
+                  <Text style={s.ctaBtnText}>{isLast ? 'Done' : 'Next'}</Text>
                 </TouchableOpacity>
               </View>
             </View>
-          </TouchableOpacity>
-
-          {/* Arrow pointing DOWN (tooltip is above highlight) */}
-          {tooltipPos.arrowDir === 'down' && (
-            <View style={[s.arrowDown, { left: arrowRelX }]} />
-          )}
+          </View>
         </Animated.View>
-      )}
-
-      {/* ── FALLBACK: tooltip centred if highlight not yet measured ──────── */}
-      {!isWelcome && tooltipPos === null && (
-        <View style={[s.fallbackTooltip, { top: SH / 2 - 90, left: tooltipLeft }]}>
-          <TouchableOpacity activeOpacity={1}>
-            <View style={s.tooltipInner}>
-              <Text style={s.stepIndicator}>STEP {stepIdx} OF {TOTAL - 1}</Text>
-              <Text style={s.tooltipTitle}>{step.title}</Text>
-              <Text style={s.tooltipBody}>{step.body}</Text>
-              <View style={s.tooltipFooter}>
-                <TouchableOpacity onPress={handleSkip} activeOpacity={0.7}><Text style={s.skipBtnText}>Skip</Text></TouchableOpacity>
-                <TouchableOpacity style={s.ctaBtn} onPress={handleNext} activeOpacity={0.85}><Text style={s.ctaBtnText}>{ctaLabel}</Text></TouchableOpacity>
-              </View>
-            </View>
-          </TouchableOpacity>
-        </View>
       )}
     </Modal>
   );
@@ -540,6 +509,12 @@ const s = StyleSheet.create({
     position: 'absolute',
     width:    TOOLTIP_W,
   },
+  panel: {
+    position: 'absolute',
+    left:     SPACING.lg,
+    right:    SPACING.lg,
+  },
+
   tooltipInner: {
     backgroundColor: TOOLTIP_BG,
     borderRadius:    RADIUS.lg,
@@ -606,11 +581,29 @@ const s = StyleSheet.create({
     borderRadius:      RADIUS.full,
     paddingVertical:   SPACING.sm,
     paddingHorizontal: SPACING.lg,
+    alignItems:        'center',
   },
   ctaBtnText: {
     fontSize:   FONTS.sizes.sm,
     fontWeight: FONTS.weights.bold,
     color:      COLORS.surface,
+  },
+  navBtnRow: {
+    flexDirection: 'row',
+    alignItems:    'center',
+    gap:           SPACING.sm,
+  },
+  backBtn: {
+    borderWidth:       1,
+    borderColor:       'rgba(255,255,255,0.35)',
+    borderRadius:      RADIUS.full,
+    paddingVertical:   SPACING.sm,
+    paddingHorizontal: SPACING.lg,
+  },
+  backBtnText: {
+    fontSize:   FONTS.sizes.sm,
+    fontWeight: FONTS.weights.bold,
+    color:      'rgba(255,255,255,0.85)',
   },
   skipBtn:     { alignItems: 'center', paddingVertical: SPACING.sm },
   skipBtnText: { fontSize: FONTS.sizes.sm, color: 'rgba(255,255,255,0.50)' },

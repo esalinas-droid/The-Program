@@ -838,7 +838,7 @@ function ExerciseCard({  exercise, isFirst, isLast,
 // ── Main Screen ───────────────────────────────────────────────────────────────
 export default function TrackerSessionScreen() {
   const router  = useRouter();
-  const params  = useLocalSearchParams<{ date?: string }>();
+  const params  = useLocalSearchParams<{ date?: string; title?: string }>();
   const insets  = useSafeAreaInsets();
 
   // The session's date: an explicit route param (Schedule's extra-workout tap
@@ -850,6 +850,10 @@ export default function TrackerSessionScreen() {
 
   // Pre-fill session label from optional route param (e.g., tapping empty day on Schedule)
   const [sessionLabel, setSessionLabel] = useState(() => {
+    // An explicit title (e.g. the rest-day card's Cardio / Light workout /
+    // Stretching buttons) beats the date-derived default.
+    const givenTitle = String(params.title ?? '').trim();
+    if (givenTitle) return givenTitle;
     if (params.date) {
       try {
         const parts = (params.date as string).split('-').map(Number);

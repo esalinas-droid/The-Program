@@ -235,10 +235,10 @@ function PhaseCard({ phase, anim, testWeeks, deloadWeeks }: {
         </View>
       </View>
 
-      <Text style={pc.goal} numberOfLines={2}>{phase.goal}</Text>
+      <Text style={pc.goal}>{phase.goal}</Text>
 
       {phase.expectedAdaptation ? (
-        <Text style={pc.adaptation} numberOfLines={2}>{phase.expectedAdaptation}</Text>
+        <Text style={pc.adaptation}>{phase.expectedAdaptation}</Text>
       ) : null}
 
       {(testInPhase.length > 0 || deloadInPhase.length > 0) && (
@@ -788,9 +788,11 @@ const s = StyleSheet.create({
 
   // Timeline rows inside coach card
   timelineWrap: { marginTop: SPACING.md, borderTopWidth: 1, borderTopColor: BORDER, paddingTop: SPACING.md, gap: SPACING.sm },
-  timelineRow:  { flexDirection: 'row', alignItems: 'flex-start', gap: SPACING.sm },
-  timelinePeriod: { fontSize: FONTS.sizes.xs, fontWeight: FONTS.weights.heavy, color: GOLD, width: 88, flexShrink: 0 },
-  timelineNote:   { flex: 1, fontSize: FONTS.sizes.xs, color: COLORS.text.muted, lineHeight: 17 },
+  // Stacked (label above, note full-width below): the side-by-side layout
+  // clipped the note after one line on some iPhone widths (Eric, 440pt).
+  timelineRow:  { gap: 3 },
+  timelinePeriod: { fontSize: FONTS.sizes.xs, fontWeight: FONTS.weights.heavy, color: GOLD },
+  timelineNote:   { fontSize: FONTS.sizes.xs, color: COLORS.text.muted, lineHeight: 17 },
 
   // CTA
   ctaBar: {

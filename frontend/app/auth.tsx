@@ -12,6 +12,7 @@ import * as Google from 'expo-auth-session/providers/google';
 import * as WebBrowser from 'expo-web-browser';
 import { COLORS } from '../src/constants/theme';
 import { setAuthToken, storeUser, AuthUser } from '../src/utils/auth';
+import { registerPurchasesAccount } from '../src/utils/purchases';
 import { getProfile, saveProfile } from '../src/utils/storage';
 import { profileApi } from '../src/utils/api';
 
@@ -46,6 +47,10 @@ async function authFetch(path: string, body: object) {
 async function handleAuthSuccess(result: { token: string; user: AuthUser }) {
   await setAuthToken(result.token);
   await storeUser(result.user);
+  // Register this account with RevenueCat right away (customer exists before
+  // any purchase, webhooks map cleanly). No-op on binaries without the native
+  // module or key; never blocks login.
+  try { registerPurchasesAccount(String(result.user.userId)).catch(() => {}); } catch {}
   // BUG 3A: Sync name to local profile so Home tab greeting shows correctly
   if (result.user.name) {
     await saveProfile({ name: result.user.name });
@@ -137,6 +142,68 @@ export default function AuthScreen() {
   // if they tick this box (Settings can change it later).
   const [marketingOptIn, setMarketingOptIn] = useState(false);
   const slideAnim = useRef(new Animated.Value(0)).current;
+
+  // ── Crash diagnostics (Dec 25 sign-out saga) ──────────────────────────────
+  // After a failed launch or a caught fatal JS error, expo-updates keeps a
+  // log on the device. Surface the newest error here so a failure names
+  // itself instead of needing crash-log forensics. Harmless when empty.
+  const [diagLine, setDiagLine] = useState<string | null>(null);
+  const diagFull = useRef<string>('');
+  useEffect(() => {
+    (async () => {
+      try {
+        const parts: string[] = [];
+        let line: string | null = null;
+        // 0) Suppressed native exception recorded by the build-43+ TurboModule
+        //    patch in NSUserDefaults — names the native module that threw.
+        try {
+          const RN = require('react-native');
+          if (RN.Platform?.OS === 'ios' && RN.Settings?.get) {
+            const rec = RN.Settings.get('tm_suppressed');
+            if (rec && typeof rec === 'string') {
+              const [name, site, reason, at] = rec.split('|');
+              if (Date.now() - Number(at || 0) < 24 * 3600 * 1000) {
+                line = `native ${site}: ${name}`;
+                parts.push(`[native ${new Date(Number(at)).toLocaleTimeString()}] ${site} threw ${name}: ${reason}`);
+              }
+            }
+          }
+        } catch {}
+        // 1) Our own fatal-error record (written by the _layout global handler
+        //    at the moment a fatal JS error happens — survives relaunch).
+        try {
+          const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+          const raw = await AsyncStorage.getItem('last_fatal_error');
+          if (raw) {
+            const rec = JSON.parse(raw);
+            if (rec && Date.now() - (rec.at || 0) < 24 * 3600 * 1000) {
+              line = String(rec.message || 'unknown');
+              parts.push(`[fatal js ${new Date(rec.at).toLocaleTimeString()}] ${rec.message}\n${rec.stack || ''}`);
+            }
+          }
+        } catch {}
+        // 2) expo-updates' own device log.
+        try {
+          const Updates = require('expo-updates');
+          if (Updates?.readLogEntriesAsync) {
+            const entries = await Updates.readLogEntriesAsync(6 * 3600 * 1000);
+            const bad = (entries || []).filter((e: any) => e?.level === 'error' || e?.level === 'fatal');
+            if (bad.length) {
+              if (!line) line = String(bad[bad.length - 1].message || bad[bad.length - 1].code || 'unknown');
+              parts.push(bad.slice(-5).map((e: any) =>
+                `[${e.level}] ${new Date(e.timestamp).toLocaleTimeString()} ${e.code ?? ''} ${e.message ?? ''}`).join('\n\n'));
+            }
+          }
+        } catch {}
+        if (!line) return;
+        diagFull.current = parts.join('\n\n────────\n\n');
+        setDiagLine(line.slice(0, 110));
+      } catch { /* diagnostics must never break the auth screen */ }
+    })();
+  }, []);
+  const showDiagDetail = () => {
+    try { Alert.alert('Last recorded error', diagFull.current || diagLine || ''); } catch {}
+  };
 
   // ── C.2 — Google Sign-In ──────────────────────────────────────────────────
   const [request, response, promptAsync] = Google.useAuthRequest({
@@ -376,6 +443,14 @@ export default function AuthScreen() {
           </TouchableOpacity>
           <Text style={s.legalText}>.</Text>
         </View>
+
+        {diagLine ? (
+          <TouchableOpacity onPress={showDiagDetail} accessibilityRole="button" accessibilityLabel="Show error details">
+            <Text style={[s.legalText, { textAlign: 'center', marginTop: 6, opacity: 0.55 }]} numberOfLines={2}>
+              ⚠ Last error: {diagLine}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     );
   }
