@@ -4,7 +4,7 @@ import {
   Alert, Switch, ActivityIndicator, TextInput, Modal, Platform,
   KeyboardAvoidingView, Image, Linking,
 } from 'react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, SPACING, FONTS, RADIUS } from '../src/constants/theme';
@@ -592,6 +592,17 @@ export default function SettingsScreen() {
     { key: 'sunday', label: 'Sun' },
   ];
   const trainingDaysCount = (profile as any)?.trainingDaysCount || 4;
+
+  // Deep link from the Schedule page: /settings?days=1 opens the editor.
+  const daysParam = useLocalSearchParams<{ days?: string }>().days;
+  const daysParamHandled = React.useRef(false);
+  useEffect(() => {
+    if (daysParam === '1' && profile && !daysParamHandled.current) {
+      daysParamHandled.current = true;
+      openDaysModal();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [daysParam, profile]);
 
   const openDaysModal = () => {
     const current: string[] = Array.isArray((profile as any)?.preferredDays)

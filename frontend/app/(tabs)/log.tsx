@@ -1627,20 +1627,35 @@ export default function ScheduleScreen() {
               ))
             )}
 
-            {/* Part 1F: Move a session pill BELOW session cards */}
-            <TouchableOpacity
-              style={{
-                alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6,
-                backgroundColor: '#111114', borderWidth: 1, borderColor: '#1E1E22',
-                borderRadius: 100, paddingHorizontal: 16, paddingVertical: 8,
-                marginTop: 6, marginBottom: 20,
-              }}
-              onPress={() => { setSwapMode(true); setFirstSwap(null); }}
-              activeOpacity={0.7}
-            >
-              <MaterialCommunityIcons name="calendar-arrow-right" size={14} color="#666" />
-              <Text style={{ fontSize: 12, color: '#888', fontWeight: '600' }}>Move a session</Text>
-            </TouchableOpacity>
+            {/* Part 1F: Move a session + Training days pills BELOW session cards */}
+            <View style={{ flexDirection: 'row', alignSelf: 'center', gap: 8, marginTop: 6, marginBottom: 20 }}>
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row', alignItems: 'center', gap: 6,
+                  backgroundColor: '#111114', borderWidth: 1, borderColor: '#1E1E22',
+                  borderRadius: 100, paddingHorizontal: 16, paddingVertical: 8,
+                }}
+                onPress={() => { setSwapMode(true); setFirstSwap(null); }}
+                activeOpacity={0.7}
+              >
+                <MaterialCommunityIcons name="calendar-arrow-right" size={14} color="#666" />
+                <Text style={{ fontSize: 12, color: '#888', fontWeight: '600' }}>Move a session</Text>
+              </TouchableOpacity>
+              {/* Eric, Dec 29: training days were only changeable from a small
+                  Settings row — surface the same editor from the Schedule. */}
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row', alignItems: 'center', gap: 6,
+                  backgroundColor: '#111114', borderWidth: 1, borderColor: '#1E1E22',
+                  borderRadius: 100, paddingHorizontal: 16, paddingVertical: 8,
+                }}
+                onPress={() => router.push('/settings?days=1')}
+                activeOpacity={0.7}
+              >
+                <MaterialCommunityIcons name="calendar-edit" size={14} color="#666" />
+                <Text style={{ fontSize: 12, color: '#888', fontWeight: '600' }}>Training days</Text>
+              </TouchableOpacity>
+            </View>
           </>
         )}
       </ScrollView>
