@@ -235,10 +235,10 @@ function PhaseCard({ phase, anim, testWeeks, deloadWeeks }: {
         </View>
       </View>
 
-      <Text style={pc.goal} numberOfLines={2}>{phase.goal}</Text>
+      <Text style={pc.goal}>{phase.goal}</Text>
 
       {phase.expectedAdaptation ? (
-        <Text style={pc.adaptation} numberOfLines={2}>{phase.expectedAdaptation}</Text>
+        <Text style={pc.adaptation}>{phase.expectedAdaptation}</Text>
       ) : null}
 
       {(testInPhase.length > 0 || deloadInPhase.length > 0) && (

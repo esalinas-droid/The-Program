@@ -2279,7 +2279,7 @@ export default function OnboardingIntake() {
 const BG      = '#0A0A0C';
 const SCREEN_W = Dimensions.get('window').width;
 // Photo card dimensions — responsive 2-column grid
-const CARD_W   = Math.floor((SCREEN_W - 48) / 2); // 24px side padding each
+const CARD_W   = Math.floor((SCREEN_W - 48 - 10) / 2); // 24px side padding each + 10px grid gap
 const PHOTO_H  = Math.min(128, Math.floor(CARD_W * 0.76));
 
 const s = StyleSheet.create({

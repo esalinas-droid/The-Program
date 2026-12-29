@@ -581,6 +581,7 @@ const s = StyleSheet.create({
     borderRadius:      RADIUS.full,
     paddingVertical:   SPACING.sm,
     paddingHorizontal: SPACING.lg,
+    alignItems:        'center',
   },
   ctaBtnText: {
     fontSize:   FONTS.sizes.sm,
