@@ -5562,12 +5562,25 @@ export default function TodayScreen() {
     const exFieldsForLog = exForSet?.fields ?? [{ type: 'weight' }, { type: 'reps' }];
     const hasRpe = exFieldsForLog.some(f => f.type === 'rpe');
 
-    // Start count-DOWN timer from rest duration
-    setTimerSeconds(restDuration);
-    setTimerTarget(restDuration);
-    setTimerExerciseName(logName);
-    setTimerExerciseId(exForSet?.id ?? '');
-    setTimerRunning(true);
+    // Start count-DOWN timer from rest duration — unless this was the LAST
+    // unlogged set of the whole session (Eric, Dec 29): nothing follows, so
+    // there is no rest to time. Counts sets globally, so out-of-order logging
+    // and removed/skipped exercises (already absent from `exercises`) are
+    // handled. A rest countdown still running from the previous set stops;
+    // hand-started timer modes (stopwatch, EMOM, ...) are left alone.
+    const loggedAfterThis = new Set([...loggedSets, setId]);
+    const sessionHasSetsLeft = exercises.some(ex => ex.sets.some(st => !loggedAfterThis.has(st.id)));
+    if (sessionHasSetsLeft) {
+      setTimerSeconds(restDuration);
+      setTimerTarget(restDuration);
+      setTimerExerciseName(logName);
+      setTimerExerciseId(exForSet?.id ?? '');
+      setTimerRunning(true);
+    } else if (timerMode === 'rest' && !timerIsCountUp) {
+      setTimerRunning(false);
+      setTimerSeconds(0);
+      setTimerTarget(0);
+    }
 
     // ── Auto-advance: collapse current exercise + expand next when all sets done ──
     const currentEx = exForSet;
@@ -6814,13 +6827,24 @@ export default function TodayScreen() {
     // reset to 'rest' deliberately: a leftover stopwatch/EMOM mode must not
     // hijack the between-sets countdown.
     const trackerRestDuration = exerciseRestDurations[exForSet.id] ?? sessionRestDefault ?? REST_CONFIG[exForSet.category]?.default ?? 120;
-    setTimerMode('rest');
-    setTimerIsCountUp(false);
-    setTimerSeconds(trackerRestDuration);
-    setTimerTarget(trackerRestDuration);
-    setTimerExerciseName(exForSet.name);
-    setTimerExerciseId(exForSet.id);
-    setTimerRunning(true);
+    // Same last-set rule as program mode (Eric, Dec 29): after the session's
+    // final set there is no rest to time — skip the start and stop a running
+    // rest countdown; hand-started timer modes are left alone.
+    const trackerLoggedAfterThis = new Set([...loggedSets, setId]);
+    const trackerHasSetsLeft = trackerExercises.some(e2 => e2.sets.some(st => !trackerLoggedAfterThis.has(st.id)));
+    if (trackerHasSetsLeft) {
+      setTimerMode('rest');
+      setTimerIsCountUp(false);
+      setTimerSeconds(trackerRestDuration);
+      setTimerTarget(trackerRestDuration);
+      setTimerExerciseName(exForSet.name);
+      setTimerExerciseId(exForSet.id);
+      setTimerRunning(true);
+    } else if (timerMode === 'rest' && !timerIsCountUp) {
+      setTimerRunning(false);
+      setTimerSeconds(0);
+      setTimerTarget(0);
+    }
 
     const exFields   = exForSet.fields ?? [{ type: 'weight' as FieldType }, { type: 'reps' as FieldType }];
     const hasWeight  = exFields.some(f => f.type === 'weight');
