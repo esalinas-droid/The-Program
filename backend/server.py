@@ -1899,6 +1899,13 @@ async def get_today_session_mongo(client_date: str = None, userId: str = Depends
     # ── Check calendar overrides — respect moved sessions (ISSUE 5) ──────────────
     today_str = (_client_now or datetime.now()).strftime("%Y-%m-%d")
 
+    # Preferred training days (also used below): the mapping the Schedule uses.
+    _pref_raw_early = [str(d).lower() for d in ((profile.get("preferredDays") or []) if profile else [])]
+    _sorted_pref = sorted(
+        [d for d in _pref_raw_early if d in _DAY_TO_OFFSET],
+        key=lambda d: _DAY_TO_OFFSET[d],
+    ) or ['monday', 'tuesday', 'thursday', 'friday']
+
     # Was a session MOVED TO today from another date?
     moved_to_today = await db.calendar_overrides.find_one({"userId": userId, "newDate": today_str})
 
@@ -1906,18 +1913,63 @@ async def get_today_session_mongo(client_date: str = None, userId: str = Depends
     moved_from_today = await db.calendar_overrides.find_one({"userId": userId, "originalDate": today_str})
 
     if moved_to_today:
-        # A session was moved TO today — find and return the matching session
-        # from the plan. Prefer the CURRENT week's instance of that session
-        # type, falling back to the nearest week that contains it; the old
-        # first-match walk always returned Week 1's exercises and loads no
-        # matter where the athlete actually was in the program.
+        # A session was moved TO today. Resolve the EXACT session from the date
+        # it originally sat on, inverting the same layout the calendar uses to
+        # put sessions on dates. The old lookup matched by sessionType alone,
+        # and in an imported plan where every session shares one type ("Full
+        # Body") it returned the nearest week's FIRST session — Monday's
+        # workout — instead of the one the athlete actually moved.
+        _resolved = None   # (phase, block, week, session)
+        _orig_date_str = str(moved_to_today.get("originalDate") or "")[:10]
+        try:
+            from datetime import timedelta as _td_mv
+            _orig_dt = datetime.strptime(_orig_date_str, "%Y-%m-%d")
+            _ps_dt = datetime.strptime(str(plan_start)[:10], "%Y-%m-%d")
+            _ps_monday = _ps_dt - _td_mv(days=_ps_dt.weekday())
+            _orig_monday = _orig_dt - _td_mv(days=_orig_dt.weekday())
+            _orig_week = int((_orig_monday - _ps_monday).days // 7) + 1
+            _orig_wd = _orig_dt.weekday() + 1   # 1=Mon … 7=Sun
+            _orig_day_name = _orig_dt.strftime("%A").lower()
+            for phase in plan.phases:
+                if _resolved: break
+                for block in (phase.blocks or []):
+                    if _resolved: break
+                    for week in (block.weeks or []):
+                        if (week.weekNumber or 1) != _orig_week:
+                            continue
+                        _by_day = sorted(week.sessions or [], key=lambda s: s.dayNumber or 1)
+                        if len(_by_day) == len(_sorted_pref):
+                            # Generated plans: Nth preferred day ↔ Nth session.
+                            if _orig_day_name in _sorted_pref:
+                                _idx = _sorted_pref.index(_orig_day_name)
+                                if _idx < len(_by_day):
+                                    _resolved = (phase, block, week, _by_day[_idx])
+                        else:
+                            # Imported plans keep their own weekdays.
+                            for _i_mv, _s_mv in enumerate(_by_day):
+                                _wd_mv = _session_weekday(_s_mv) or min(_i_mv + 1, 7)
+                                if _wd_mv == _orig_wd:
+                                    _resolved = (phase, block, week, _s_mv)
+                                    break
+                        break
+        except Exception as _mv_err:
+            logger.warning(f"[Today] moved-session date resolve failed for {userId}: {_mv_err}")
+        if _resolved:
+            phase, block, week, session = _resolved
+            return _apply_boxing_filter({
+                "phase": phase.phaseName, "block": block.blockName,
+                "week": f"Week {week.weekNumber}", "currentWeek": current_week_num,
+                "session": session.model_dump(),
+            })
+
+        # Fallback: the old type match, nearest week to the current one.
         moved_session_type = moved_to_today.get("sessionType", "")
         _best = None   # (distance from current week, phase, block, week, session)
         for phase in plan.phases:
             for block in (phase.blocks or []):
                 for week in (block.weeks or []):
                     for session in (week.sessions or []):
-                        if session.sessionType == moved_session_type:
+                        if moved_session_type and session.sessionType == moved_session_type:
                             _dist = abs((week.weekNumber or 1) - current_week_num)
                             if _best is None or _dist < _best[0]:
                                 _best = (_dist, phase, block, week, session)
@@ -1942,11 +1994,6 @@ async def get_today_session_mongo(client_date: str = None, userId: str = Depends
     # Nth training day, serve the week's Nth session. Default preferred days
     # match the fixed slots exactly, so athletes without preferences keep the
     # old behavior to the session.
-    _pref_raw = [str(d).lower() for d in ((profile.get("preferredDays") or []) if profile else [])]
-    _sorted_pref = sorted(
-        [d for d in _pref_raw if d in _DAY_TO_OFFSET],
-        key=lambda d: _DAY_TO_OFFSET[d],
-    ) or ['monday', 'tuesday', 'thursday', 'friday']
     _today_name = (_client_now or datetime.now()).strftime("%A").lower()
     _pref_idx = _sorted_pref.index(_today_name) if _today_name in _sorted_pref else None
 
@@ -2044,6 +2091,27 @@ async def get_today_session_mongo(client_date: str = None, userId: str = Depends
                                     return _apply_boxing_filter({"phase": phase.phaseName, "block": block.blockName,
                                             "week": f"Week {week.weekNumber}", "currentWeek": current_week_num,
                                             "session": session.model_dump()})
+    # ── Past the plan's last uploaded week: say so instead of lying ──────────
+    # Week-by-week imported programs run out when the coach hasn't sent the
+    # next file yet. The old last-resort fallback below quietly served the
+    # plan's FIRST week here, so week 12 of an 11-week upload showed Week 1's
+    # workout as if it were today's.
+    _max_week = 0
+    try:
+        for _p_mw in plan.phases:
+            for _b_mw in (_p_mw.blocks or []):
+                for _w_mw in (_b_mw.weeks or []):
+                    _max_week = max(_max_week, int(_w_mw.weekNumber or 0))
+    except Exception:
+        _max_week = 0
+    if _max_week and current_week_num > _max_week:
+        raise HTTPException(
+            status_code=404,
+            detail=(f"This week (week {current_week_num}) isn't in your plan yet — "
+                    f"your plan currently ends at week {_max_week}. Your logs and "
+                    "earlier weeks still work; import the new week to keep going."),
+        )
+
     if plan.phases and plan.phases[0].blocks and plan.phases[0].blocks[0].weeks:
         phase = plan.phases[0]
         block = phase.blocks[0]

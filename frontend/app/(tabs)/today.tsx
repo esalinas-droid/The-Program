@@ -3167,6 +3167,9 @@ export default function TodayScreen() {
   // silently substituting the built-in template (which also drags in the
   // auto warm-up drills the real plan never had).
   const [planLoadFailed, setPlanLoadFailed] = useState(false);
+  // Server said the current week isn't in the plan (week-by-week import that
+  // hasn't been topped up yet). Holds the server's message for an honest card.
+  const [planWeekGap, setPlanWeekGap] = useState<string | null>(null);
   const [restReminderLabel, setRestReminderLabel] = useState<string | null>(null);
   const [standingRestLabel, setStandingRestLabel] = useState<string | null>(null);
   // Inline time picker for the rest-day reminders: which reminder it is
@@ -4806,11 +4809,29 @@ export default function TodayScreen() {
       } catch (err) {
         console.warn('[Today] API session fetch failed:', err);
         setSessionIsFromApi(false);  // offline template is on screen — say so
+        // Week-gap honesty (Eric, Dec 29): the server now 404s with a clear
+        // message when today falls past the plan's last uploaded week, instead
+        // of quietly serving Week 1. Show that message, whatever plan kind.
+        let weekGap: string | null = null;
+        try {
+          const msg = String((err as Error)?.message || '');
+          if (msg.includes("isn't in your plan yet")) {
+            const m = msg.match(/\{.*\}/s);
+            weekGap = (m ? JSON.parse(m[0])?.detail : null) || "This week isn't in your plan yet.";
+          }
+        } catch { /* fall through to generic handling */ }
+        if (weekGap) {
+          setPlanWeekGap(weekGap);
+          planFailedImported = true;    // suppress template + warm-up injection
+          setPlanLoadFailed(true);
+          setExercises([]);
+          setApiSession(null);
+        }
         // Imported-plan honesty: a user whose active plan is imported gets a
         // retry card, never the built-in template masquerading as their plan.
         try {
           const wasImported = await AsyncStorage.getItem('active_plan_imported');
-          if (wasImported === 'true') {
+          if (!weekGap && wasImported === 'true') {
             planFailedImported = true;
             setPlanLoadFailed(true);
             setExercises([]);   // drop the template that pre-filled the screen
@@ -7670,11 +7691,22 @@ export default function TodayScreen() {
 
         {planLoadFailed && (
           <View style={{ marginHorizontal: SPACING.lg, marginTop: SPACING.xl, padding: SPACING.lg, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#141418', alignItems: 'center' }}>
-            <MaterialCommunityIcons name="cloud-off-outline" size={28} color={COLORS.text.muted} />
-            <Text style={[s.sessionTitle, { marginTop: 10, fontSize: 17 }]}>Couldn't load today's session</Text>
-            <Text style={{ fontSize: 13, color: COLORS.text.muted, marginTop: 6, lineHeight: 19, textAlign: 'center' }}>
-              Your plan is safe — the app just couldn't reach it. Pull down to retry.
+            <MaterialCommunityIcons name={planWeekGap ? 'calendar-clock' : 'cloud-off-outline'} size={28} color={COLORS.text.muted} />
+            <Text style={[s.sessionTitle, { marginTop: 10, fontSize: 17 }]}>
+              {planWeekGap ? "This week isn't in your plan yet" : "Couldn't load today's session"}
             </Text>
+            <Text style={{ fontSize: 13, color: COLORS.text.muted, marginTop: 6, lineHeight: 19, textAlign: 'center' }}>
+              {planWeekGap || "Your plan is safe — the app just couldn't reach it. Pull down to retry."}
+            </Text>
+            {!!planWeekGap && (
+              <TouchableOpacity
+                onPress={() => router.push('/import-document')}
+                activeOpacity={0.8}
+                style={{ marginTop: 12, paddingVertical: 8, paddingHorizontal: 18, borderRadius: 20, borderWidth: 1, borderColor: COLORS.accent }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '700', color: COLORS.accent }}>Import this week</Text>
+              </TouchableOpacity>
+            )}
           </View>
         )}
         {!planLoadFailed && restDayActive && (

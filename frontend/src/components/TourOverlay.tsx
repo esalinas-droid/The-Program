@@ -307,26 +307,9 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
     : null;
 
   // ── Tooltip horizontal position — centred on highlight, clamped ───────────
-  const tooltipLeft = HL
-    ? Math.max(
-        SPACING.lg,
-        Math.min(
-          SW - TOOLTIP_W - SPACING.lg,
-          HL.x + HL.w / 2 - TOOLTIP_W / 2,
-        ),
-      )
-    : SW / 2 - TOOLTIP_W / 2;
-
-  // Arrow horizontal offset (relative to tooltip card left edge)
-  const arrowRelX = HL
-    ? Math.max(
-        ARROW_SIZE + 8,
-        Math.min(
-          TOOLTIP_W - ARROW_SIZE * 3,
-          HL.x + HL.w / 2 - tooltipLeft - ARROW_SIZE,
-        ),
-      )
-    : TOOLTIP_W / 2 - ARROW_SIZE;
+  // Panel side: bottom by default; top when the highlighted element sits in
+  // the lower part of the screen (e.g. the tab-bar stops), so it stays clear.
+  const panelAtTop = !isWelcome && HL ? HL.y + HL.h / 2 > SH * 0.55 : false;
 
   const borderOpacity = pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1] });
 
@@ -338,11 +321,14 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
       statusBarTranslucent
       onRequestClose={handleSkip}
     >
-      {/* ── FULL-SCREEN TOUCH AREA (skip on outside tap) ─────────────────── */}
+      {/* ── FULL-SCREEN TOUCH AREA (tap anywhere → next step) ────────────── */}
+      {/* Eric, Dec 29: an outside tap used to END the tour — tapping the very
+          card being highlighted silently killed it. Now it advances. Ending
+          the tour is an explicit choice: the Skip button or Done. */}
       <TouchableOpacity
         style={StyleSheet.absoluteFill}
         activeOpacity={1}
-        onPress={handleSkip}
+        onPress={handleNext}
       >
         {/* ── DARK OVERLAY (4-rectangle cutout) ──────────────────────────── */}
         {!isWelcome && HL ? (
@@ -403,77 +389,48 @@ export default function TourOverlay({ isVisible, trainingMode, targetRefs, onCom
         </View>
       )}
 
-      {/* ── TOOLTIP CARD (positioned near highlight) ─────────────────────── */}
-      {!isWelcome && tooltipPos !== null && (
+      {/* ── STEP PANEL (fixed, never mispositioned) ──────────────────────── */}
+      {/* Eric, Dec 29: the floating tooltip that followed the highlight never
+          showed on his iPhone, leaving the ring with no explanation and no
+          buttons. The step content now lives in a fixed panel pinned to the
+          bottom of the screen (top when the highlight is in the lower half),
+          so it cannot land off screen or behind anything. */}
+      {!isWelcome && (
         <Animated.View
           style={[
-            s.tooltip,
+            s.panel,
+            panelAtTop
+              ? { top: insets.top + 12 }
+              : { bottom: insets.bottom + 16 },
             {
-              left:    tooltipLeft,
-              top:     Math.max(
-                insets.top + 8,
-                Math.min(SH - insets.bottom - 200, tooltipPos.top),
-              ),
               opacity: fadeAnim,
               transform: [{
                 translateY: fadeAnim.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }),
               }],
             },
           ]}
-          pointerEvents="box-none"
         >
-          {/* Arrow pointing UP (tooltip is below highlight) */}
-          {tooltipPos.arrowDir === 'up' && (
-            <View style={[s.arrowUp, { left: arrowRelX }]} />
-          )}
-
-          {/* Card content */}
-          <TouchableOpacity activeOpacity={1} onPress={e => e.stopPropagation?.()}>
-            <View style={s.tooltipInner}>
-              <Text style={s.stepIndicator}>STEP {stepIdx} OF {TOTAL - 1}</Text>
-              <Text style={s.tooltipTitle}>{step.title}</Text>
-              <Text style={s.tooltipBody}>{step.body}</Text>
-              <View style={s.tooltipFooter}>
-                <TouchableOpacity onPress={handleSkip} activeOpacity={0.7} hitSlop={HITSLOP}>
-                  <Text style={s.skipBtnText}>Skip tour</Text>
-                </TouchableOpacity>
-                <View style={s.navBtnRow}>
+          <View style={s.tooltipInner}>
+            <Text style={s.stepIndicator}>STEP {stepIdx} OF {TOTAL - 1}</Text>
+            <Text style={s.tooltipTitle}>{step.title}</Text>
+            <Text style={s.tooltipBody}>{step.body}</Text>
+            <View style={s.tooltipFooter}>
+              <TouchableOpacity onPress={handleSkip} activeOpacity={0.7} hitSlop={HITSLOP}>
+                <Text style={s.skipBtnText}>Skip tour</Text>
+              </TouchableOpacity>
+              <View style={s.navBtnRow}>
+                {stepIdx > 1 && (
                   <TouchableOpacity style={s.backBtn} onPress={handleBack} activeOpacity={0.85} hitSlop={HITSLOP}>
                     <Text style={s.backBtnText}>Back</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity style={s.ctaBtn} onPress={handleNext} activeOpacity={0.85} hitSlop={HITSLOP}>
-                    <Text style={s.ctaBtnText}>{isLast ? 'Done' : 'Next'}</Text>
-                  </TouchableOpacity>
-                </View>
+                )}
+                <TouchableOpacity style={s.ctaBtn} onPress={handleNext} activeOpacity={0.85} hitSlop={HITSLOP}>
+                  <Text style={s.ctaBtnText}>{isLast ? 'Done' : 'Next'}</Text>
+                </TouchableOpacity>
               </View>
             </View>
-          </TouchableOpacity>
-
-          {/* Arrow pointing DOWN (tooltip is above highlight) */}
-          {tooltipPos.arrowDir === 'down' && (
-            <View style={[s.arrowDown, { left: arrowRelX }]} />
-          )}
+          </View>
         </Animated.View>
-      )}
-
-      {/* ── FALLBACK: tooltip centred if highlight not yet measured ──────── */}
-      {!isWelcome && tooltipPos === null && (
-        <View style={[s.fallbackTooltip, { top: SH / 2 - 90, left: tooltipLeft }]}>
-          <TouchableOpacity activeOpacity={1}>
-            <View style={s.tooltipInner}>
-              <Text style={s.stepIndicator}>STEP {stepIdx} OF {TOTAL - 1}</Text>
-              <Text style={s.tooltipTitle}>{step.title}</Text>
-              <Text style={s.tooltipBody}>{step.body}</Text>
-              <View style={s.tooltipFooter}>
-                <TouchableOpacity onPress={handleSkip} activeOpacity={0.7}><Text style={s.skipBtnText}>Skip</Text></TouchableOpacity>
-                <View style={s.navBtnRow}>
-                  <TouchableOpacity style={s.backBtn} onPress={handleBack} activeOpacity={0.85}><Text style={s.backBtnText}>Back</Text></TouchableOpacity>
-                  <TouchableOpacity style={s.ctaBtn} onPress={handleNext} activeOpacity={0.85}><Text style={s.ctaBtnText}>{isLast ? 'Done' : 'Next'}</Text></TouchableOpacity>
-                </View>
-              </View>
-            </View>
-          </TouchableOpacity>
-        </View>
       )}
     </Modal>
   );
@@ -552,6 +509,12 @@ const s = StyleSheet.create({
     position: 'absolute',
     width:    TOOLTIP_W,
   },
+  panel: {
+    position: 'absolute',
+    left:     SPACING.lg,
+    right:    SPACING.lg,
+  },
+
   tooltipInner: {
     backgroundColor: TOOLTIP_BG,
     borderRadius:    RADIUS.lg,
