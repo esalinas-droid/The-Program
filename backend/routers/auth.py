@@ -64,7 +64,9 @@ APPLE_BUNDLE_ID = "com.theprogramapp.ai"
 # An iPhone sign-in carries the iOS client id as the token's aud, so the server
 # must accept each of the app's ids, not only the one GOOGLE_CLIENT_ID env value.
 GOOGLE_APP_CLIENT_IDS: tuple = (
-    # real iOS / Android / Web client IDs from Google Cloud go here
+    "992431655499-s6seeaen86nfuj76uuuaik4668r76diq.apps.googleusercontent.com",  # iOS
+    "992431655499-3elnqaarb62bs4ge8s6btid8cs7sikvj.apps.googleusercontent.com",  # Android
+    "992431655499-6a9thk2cdgadtep2347oht3ksa0e494e.apps.googleusercontent.com",  # Web
 )
 
 

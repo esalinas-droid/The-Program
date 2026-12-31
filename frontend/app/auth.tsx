@@ -33,9 +33,9 @@ WebBrowser.maybeCompleteAuthSession();
 // its client id: eas.json env values are taken verbatim and never expand other
 // variables, which made Google show "Error 401: invalid_client".
 const GOOGLE_CLIENT_IDS = {
-  ios:     '',
-  android: '',
-  web:     '',
+  ios:     '992431655499-s6seeaen86nfuj76uuuaik4668r76diq.apps.googleusercontent.com',
+  android: '992431655499-3elnqaarb62bs4ge8s6btid8cs7sikvj.apps.googleusercontent.com',
+  web:     '992431655499-6a9thk2cdgadtep2347oht3ksa0e494e.apps.googleusercontent.com',
 };
 // Accept an env override only when it looks like a real value, never an
 // unexpanded "$…" placeholder.
