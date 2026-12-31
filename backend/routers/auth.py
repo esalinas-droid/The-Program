@@ -55,6 +55,32 @@ APPLE_KEY_ID      = os.environ.get("APPLE_KEY_ID", "")
 APPLE_PRIVATE_KEY = os.environ.get("APPLE_PRIVATE_KEY", "")  # contents of the .p8 file
 APPLE_CLIENT_ID   = os.environ.get("APPLE_CLIENT_ID", "com.theprogramapp.ai")
 
+# The app's bundle id — the audience Apple writes into identity tokens for The
+# Program. Always accepted, so a bad APPLE_CLIENT_ID env value (empty, or the
+# old tracked "placeholder_apple_client_id") can never lock every real token out.
+APPLE_BUNDLE_ID = "com.theprogramapp.ai"
+
+# The app's own Google OAuth client IDs (public identifiers, not secrets).
+# An iPhone sign-in carries the iOS client id as the token's aud, so the server
+# must accept each of the app's ids, not only the one GOOGLE_CLIENT_ID env value.
+GOOGLE_APP_CLIENT_IDS: tuple = (
+    # real iOS / Android / Web client IDs from Google Cloud go here
+)
+
+
+def _apple_accepted_audiences() -> list:
+    audiences = [APPLE_BUNDLE_ID]
+    if APPLE_CLIENT_ID and not APPLE_CLIENT_ID.startswith("placeholder") and APPLE_CLIENT_ID not in audiences:
+        audiences.append(APPLE_CLIENT_ID)
+    return audiences
+
+
+def _google_accepted_audiences() -> set:
+    accepted = {cid for cid in GOOGLE_APP_CLIENT_IDS if cid}
+    if GOOGLE_CLIENT_ID and not GOOGLE_CLIENT_ID.startswith("placeholder"):
+        accepted.add(GOOGLE_CLIENT_ID)
+    return accepted
+
 
 def _apple_server_configured() -> bool:
     return bool(APPLE_TEAM_ID and APPLE_KEY_ID and APPLE_PRIVATE_KEY)
@@ -209,10 +235,10 @@ async def _verify_google_token(id_token: str) -> Optional[dict]:
         data = r.json()
         if "error" in data:
             return None
-        # Optional: verify audience matches our client ID
-        if GOOGLE_CLIENT_ID and not GOOGLE_CLIENT_ID.startswith("placeholder"):
-            if data.get("aud") != GOOGLE_CLIENT_ID:
-                return None
+        accepted = _google_accepted_audiences()
+        if accepted and data.get("aud") not in accepted:
+            logger.warning(f"Google token rejected: aud {data.get('aud')} is not an accepted client id")
+            return None
         return {"email": data.get("email"), "name": data.get("name", data.get("email", ""))}
     except Exception as e:
         logger.warning(f"Google token verification failed: {e}")
@@ -305,10 +331,15 @@ async def _verify_apple_token(identity_token: str, user_data: Optional[dict] = N
         if not public_key:
             logger.warning("Apple sign-in rejected: no JWKS public key available (fetch failed and cache empty)")
             return None
+        # audience is required: PyJWT rejects any token that carries an aud
+        # claim when no audience is given, which silently failed every real
+        # Apple sign-in ("Invalid audience").
         payload = jwt.decode(
             identity_token,
             public_key,
             algorithms=[alg],
+            audience=_apple_accepted_audiences(),
+            issuer="https://appleid.apple.com",
             options={"verify_exp": True},
         )
         logger.info("Apple token verified with JWKS public key")

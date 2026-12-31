@@ -28,6 +28,19 @@ const RED     = COLORS.status.error;
 // Required for Google sign-in redirect handling
 WebBrowser.maybeCompleteAuthSession();
 
+// Google OAuth client IDs — public identifiers, not secrets. Hardcoded because
+// build 51 shipped with the literal text "$EAS_SECRET_GOOGLE_CLIENT_ID_IOS" as
+// its client id: eas.json env values are taken verbatim and never expand other
+// variables, which made Google show "Error 401: invalid_client".
+const GOOGLE_CLIENT_IDS = {
+  ios:     '',
+  android: '',
+  web:     '',
+};
+// Accept an env override only when it looks like a real value, never an
+// unexpanded "$…" placeholder.
+const envClientId = (v?: string) => (v && !v.startsWith('$') ? v : undefined);
+
 // ── API base ─────────────────────────────────────────────────────────────────
 const BASE_URL = process.env.EXPO_PUBLIC_BACKEND_URL ?? '';
 
@@ -207,9 +220,9 @@ export default function AuthScreen() {
 
   // ── C.2 — Google Sign-In ──────────────────────────────────────────────────
   const [request, response, promptAsync] = Google.useAuthRequest({
-    androidClientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_ANDROID,
-    iosClientId:     process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_IOS,
-    webClientId:     process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_WEB,
+    androidClientId: envClientId(process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_ANDROID) ?? GOOGLE_CLIENT_IDS.android,
+    iosClientId:     envClientId(process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_IOS)     ?? GOOGLE_CLIENT_IDS.ios,
+    webClientId:     envClientId(process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_WEB)     ?? GOOGLE_CLIENT_IDS.web,
   });
 
   useEffect(() => {
